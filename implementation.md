@@ -5128,3 +5128,5 @@ Newest entries at the bottom. Use the local time zone.
   when they change.
 - Do not delete history. Move abandoned tasks to **Deferred** with a reason.
 - Keep `Last updated` at the top current.
+- **2026-11-28T14:19:05-08:00** — The timer page has a read-only `TICKS` register at offset 0x14, incremented once per tick (per retired instruction on a single core); `krc_cycles()` in the runtime returns it.
+

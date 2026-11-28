@@ -117,8 +117,9 @@ and has no device behind it.
 | 0x08 | remaining count |
 | 0x0C | status bit 0 pending (write 1 clears) |
 | 0x10 | IRQ line 0..15 |
+| 0x14 | ticks: free-running retired-instruction counter, read-only |
 
-`DeviceBus::tick()` decrements the timer once per tick. A `Machine` attached
+``DeviceBus::tick()` decrements the timer once per tick and increments `TICKS`, which is what `krc_cycles()` returns: one count per retired instruction on a single-core machine, one per cluster step on a cluster. A `Machine` attached
 with `tick_devices = true` ticks devices after every retired instruction, while
 `Cluster` attaches with `false` and ticks once per cluster step. The two
 periods are documented here because they differ; [display.md](display.md)

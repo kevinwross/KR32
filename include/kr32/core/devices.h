@@ -59,6 +59,7 @@ public:
     static constexpr std::uint32_t Count = 0x08;
     static constexpr std::uint32_t Status = 0x0C;
     static constexpr std::uint32_t Irq = 0x10;
+    static constexpr std::uint32_t Ticks = 0x14;
 
     bool read(std::uint32_t offset, std::uint32_t& value) override;
     bool write(std::uint32_t offset, std::uint32_t value) override;
@@ -78,6 +79,7 @@ private:
     std::uint32_t count_ = 1;
     std::uint32_t irq_line_ = 0;
     bool pending_ = false;
+    std::uint32_t ticks_ = 0;
     std::function<void(std::uint32_t)> irq_handler_;
 };
 

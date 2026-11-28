@@ -17,6 +17,7 @@ bool TimerDevice::read(std::uint32_t offset, std::uint32_t& value) {
     case Count: value = count_; return true;
     case Status: value = pending_ ? 1U : 0U; return true;
     case Irq: value = irq_line_; return true;
+    case Ticks: value = ticks_; return true;
     default: return false;
     }
 }
@@ -50,6 +51,7 @@ bool TimerDevice::write(std::uint32_t offset, std::uint32_t value) {
 }
 
 void TimerDevice::tick() {
+    ++ticks_;
     if (!enabled_) return;
     if (count_ > 0) {
         --count_;
@@ -74,6 +76,7 @@ void TimerDevice::reset() {
     count_ = 1;
     irq_line_ = 0;
     pending_ = false;
+    ticks_ = 0;
 }
 
 BlockDevice::BlockDevice(std::size_t size) : storage_(std::max<std::size_t>(size, 16)) {
