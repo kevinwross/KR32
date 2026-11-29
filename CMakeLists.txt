@@ -158,7 +158,7 @@ target_link_libraries(kr32_dis PUBLIC kr32_core kr32_container)
 kr32_add_library(kr32_host src/vm/host.cpp)
 target_link_libraries(kr32_host PUBLIC kr32_core)
 
-kr32_add_library(kr32_debug src/debug/debug.cpp)
+kr32_add_library(kr32_debug src/debug/debug.cpp src/debug/fault_report.cpp)
 target_link_libraries(kr32_debug PUBLIC kr32_core kr32_container kr32_host)
 
 kr32_add_library(kr32_vm src/vm/vm.cpp src/vm/threads.cpp)
@@ -280,6 +280,22 @@ if(KR32_BUILD_TESTS)
             OUTPUT "${image}"
             COMMAND kr32_krc_image ${arguments}
             DEPENDS kr32_krc_image "${source}"
+            COMMENT "Building test image ${name}.kr32"
+            VERBATIM)
+        add_custom_target("${name}_image" DEPENDS "${image}")
+        add_dependencies(kr32_test_images "${name}_image")
+    endfunction()
+
+    # Mixed fixtures: a compiled C source plus hand-written assembly. kr32's
+    # `krc -c` refuses assembly input, so the tool assembles the extra .s
+    # through the toolchain API and links it with the compiled unit.
+    function(kr32_add_mixed_test_image name c_source asm_source)
+        set(image "${KR32_TEST_IMAGE_DIR}/${name}.kr32")
+        add_custom_command(
+            OUTPUT "${image}"
+            COMMAND kr32_krc_image --source "${c_source}" --asm-source "${asm_source}"
+                    --output "${image}"
+            DEPENDS kr32_krc_image "${c_source}" "${asm_source}"
             COMMENT "Building test image ${name}.kr32"
             VERBATIM)
         add_custom_target("${name}_image" DEPENDS "${image}")

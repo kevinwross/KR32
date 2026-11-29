@@ -17,7 +17,8 @@ set(KR32_TEST_SOURCES
     unit/test_terminal.cpp
     unit/test_graphics.cpp
     unit/test_guest_headers.cpp
-    unit/test_embedded_os.cpp)
+    unit/test_embedded_os.cpp
+    unit/test_fault_report.cpp)
 
 add_executable(kr32_tests ${KR32_TEST_SOURCES})
 
@@ -97,6 +98,9 @@ kr32_add_test_image(libc_c ${CMAKE_SOURCE_DIR}/examples/libc-test.c FALSE)
 kr32_add_test_image(strings_c ${CMAKE_SOURCE_DIR}/examples/strings.c FALSE)
 kr32_add_test_image(binarytree_c ${CMAKE_SOURCE_DIR}/examples/binarytree.c FALSE)
 kr32_add_test_image(fileio_c ${CMAKE_SOURCE_DIR}/examples/fileio.c FALSE)
+kr32_add_test_image(trap_null ${CMAKE_SOURCE_DIR}/tests/fixtures/trap_null.c FALSE)
+kr32_add_mixed_test_image(trap_frameless ${CMAKE_SOURCE_DIR}/tests/fixtures/trap_frameless.c
+    ${CMAKE_SOURCE_DIR}/tests/fixtures/trap_frameless.s)
 
 add_test(NAME cli_version COMMAND $<TARGET_FILE:kr32> version)
 set_tests_properties(cli_version PROPERTIES
@@ -117,6 +121,38 @@ add_test(NAME run_c_hello_zero_budget
     COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_c.kr32 --max-steps 0)
 set_tests_properties(run_c_hello_zero_budget PROPERTIES
     PASS_REGULAR_EXPRESSION "HALTED exit=0")
+
+# The fault report: the access shape, the faulting instruction named from the
+# container's own debug info, and the caller chain. A null load is a general
+# protection fault at address 0. The fault exits non-zero, so the match is what
+# the row asserts; CTest does not fail on the exit code when it is set.
+add_test(NAME kr32_trap_address
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_null.kr32)
+set_tests_properties(kr32_trap_address PROPERTIES
+    PASS_REGULAR_EXPRESSION "FAULT general-protection vector=5 PC=0x[0-9A-F]+ address=0x00000000 code=0x0 \\(reading 4 bytes\\)")
+
+add_test(NAME kr32_trap_label
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_null.kr32)
+set_tests_properties(kr32_trap_label PROPERTIES
+    PASS_REGULAR_EXPRESSION "boom\\+0x")
+
+add_test(NAME kr32_trap_stack
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_null.kr32)
+set_tests_properties(kr32_trap_stack PROPERTIES
+    PASS_REGULAR_EXPRESSION "#1 0x[0-9A-F]+  main\\+0x")
+
+# A hand-written helper with no prologue leaves FP zero, so the frame chain
+# yields one frame; the scan must recover the return address that CALL pushed
+# and label it from the compiled caller's range.
+add_test(NAME kr32_trap_scan
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_frameless.kr32)
+set_tests_properties(kr32_trap_scan PROPERTIES
+    PASS_REGULAR_EXPRESSION "scan from sp=0x[0-9A-F]+")
+
+add_test(NAME kr32_trap_scan_candidate
+    COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/trap_frameless.kr32)
+set_tests_properties(kr32_trap_scan_candidate PROPERTIES
+    PASS_REGULAR_EXPRESSION "main\\+0x[0-9A-F]+  \\(candidate\\)")
 
 add_test(NAME run_cxx_demo
     COMMAND $<TARGET_FILE:kr32> vm ${KR32_TEST_IMAGE_DIR}/hello_cxx.kr32)

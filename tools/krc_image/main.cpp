@@ -41,10 +41,13 @@ int main(int argc, char** argv) {
     std::string source_path;
     std::string output_path;
     bool cxx = false;
+    std::vector<std::string> extra_asm;
     for (int index = 1; index < argc; ++index) {
         const std::string_view argument = argv[index];
         if (argument == "--cxx") {
             cxx = true;
+        } else if (argument == "--asm-source" && index + 1 < argc) {
+            extra_asm.emplace_back(argv[++index]);
         } else if (argument == "--source" && index + 1 < argc) {
             source_path = argv[++index];
         } else if (argument == "--output" && index + 1 < argc) {
@@ -52,7 +55,7 @@ int main(int argc, char** argv) {
         } else {
             std::fprintf(stderr,
                          "usage: kr32_krc_image --source <file> --output <file> "
-                         "[--cxx]\n");
+                         "[--cxx] [--asm-source <file>]...\n");
             return 2;
         }
     }
@@ -97,6 +100,21 @@ int main(int argc, char** argv) {
 
     std::vector<krc::toolchain::Object> objects{
         {"user", assembled.object}};
+    for (const std::string& path : extra_asm) {
+        std::string text;
+        if (!read_text(path, text)) {
+            std::fprintf(stderr, "kr32_krc_image: cannot read %s\n", path.c_str());
+            return 1;
+        }
+        const krc::toolchain::AssembleResult extra =
+            krc::toolchain::assemble(text, options);
+        if (!extra.ok) {
+            std::fprintf(stderr, "%s", krc::toolchain::format_diagnostics(
+                                          extra.diagnostics).c_str());
+            return 1;
+        }
+        objects.push_back({"asm", extra.object});
+    }
     std::vector<std::uint8_t> libc_bytes;
     if (!read_bytes(std::string(KRC_KR32_RUNTIME_DIR) + "/libkrcrt.kro",
                     libc_bytes)) {

@@ -70,6 +70,12 @@ struct Fault {
     std::uint32_t vector = 0;
     std::uint32_t address = 0;
     std::uint32_t code = 0;
+    // The access that produced the fault, when the fault came from a memory
+    // access: 1, 2 or 4 bytes, and whether it was a store or an instruction
+    // fetch. Instruction traps such as #UD carry width 0.
+    std::uint32_t width = 0;
+    bool write = false;
+    bool fetch = false;
 };
 
 struct StepResult {
@@ -145,6 +151,11 @@ public:
     [[nodiscard]] bool halted() const { return halted_; }
     [[nodiscard]] const Fault& fault() const { return fault_; }
 
+    // The first fault of the step, kept when handle_fault escalates to a double
+    // fault: the double fault is what the machine halted on, but the original
+    // access is what a report needs.
+    [[nodiscard]] const Fault& fault_origin() const { return fault_origin_; }
+
     [[nodiscard]] bool paging_enabled() const { return (mctl_ & kMctlPaging) != 0; }
     [[nodiscard]] bool kernel_mode() const { return flag(kFlagK); }
     [[nodiscard]] std::uint32_t core_id() const { return core_id_; }
@@ -210,6 +221,8 @@ private:
                                    std::uint32_t vector,
                                    std::uint32_t address,
                                    std::uint32_t code = 0);
+    // Raises a fault that already carries its access shape (width/write/fetch).
+    [[nodiscard]] StepResult raise(const Fault& fault);
     [[nodiscard]] StepResult handle_fault(Fault fault, std::uint32_t victim_pc);
     [[nodiscard]] bool deliver(std::uint32_t vector,
                                std::uint32_t code,
@@ -268,6 +281,7 @@ private:
     std::uint64_t ticks_ = 0;
     bool halted_ = false;
     Fault fault_{};
+    Fault fault_origin_{};
 
     std::uint32_t vtbr_ = 0;
     std::uint32_t esr_ = 0;

@@ -488,10 +488,14 @@ bool Machine::read_virtual8(std::uint32_t address,
                             Fault& fault) {
     std::uint32_t physical = 0;
     if (!translate(address, access, physical, fault)) {
+        fault.width = 1;
+        fault.fetch = access == Access::Fetch;
         return false;
     }
     if (!read_physical8(physical, value)) {
         fault = memory_fault(FaultKind::GeneralProtection, kVectorGeneralProtection, address, 0);
+        fault.width = 1;
+        fault.fetch = access == Access::Fetch;
         return false;
     }
     return true;
@@ -504,11 +508,15 @@ bool Machine::read_virtual16(std::uint32_t address,
     if ((address & kPageOffsetMask) <= kPageSize - 2U) {
         std::uint32_t physical = 0;
         if (!translate(address, access, physical, fault)) {
+            fault.width = 2;
+            fault.fetch = access == Access::Fetch;
             return false;
         }
         if (!read_physical16(physical, value)) {
             fault = memory_fault(FaultKind::GeneralProtection, kVectorGeneralProtection,
                                  address, 0);
+            fault.width = 2;
+            fault.fetch = access == Access::Fetch;
             return false;
         }
         return true;
@@ -517,6 +525,9 @@ bool Machine::read_virtual16(std::uint32_t address,
     std::uint8_t hi = 0;
     if (!read_virtual8(address, access, lo, fault) ||
         !read_virtual8(address + 1, access, hi, fault)) {
+        fault.width = 2;
+        fault.write = false;
+        fault.fetch = access == Access::Fetch;
         return false;
     }
     value = static_cast<std::uint16_t>(static_cast<std::uint16_t>(lo) |
@@ -531,11 +542,15 @@ bool Machine::read_virtual32(std::uint32_t address,
     if ((address & kPageOffsetMask) <= kPageSize - 4U) {
         std::uint32_t physical = 0;
         if (!translate(address, access, physical, fault)) {
+            fault.width = 4;
+            fault.fetch = access == Access::Fetch;
             return false;
         }
         if (!read_physical32(physical, value)) {
             fault = memory_fault(FaultKind::GeneralProtection, kVectorGeneralProtection,
                                  address, 0);
+            fault.width = 4;
+            fault.fetch = access == Access::Fetch;
             return false;
         }
         return true;
@@ -548,6 +563,9 @@ bool Machine::read_virtual32(std::uint32_t address,
         !read_virtual8(address + 1, access, b1, fault) ||
         !read_virtual8(address + 2, access, b2, fault) ||
         !read_virtual8(address + 3, access, b3, fault)) {
+        fault.width = 4;
+        fault.write = false;
+        fault.fetch = access == Access::Fetch;
         return false;
     }
     value = static_cast<std::uint32_t>(b0) |
@@ -562,10 +580,14 @@ bool Machine::write_virtual8(std::uint32_t address,
                              Fault& fault) {
     std::uint32_t physical = 0;
     if (!translate(address, Access::Store, physical, fault)) {
+        fault.width = 1;
+        fault.write = true;
         return false;
     }
     if (!write_physical8(physical, value)) {
         fault = memory_fault(FaultKind::GeneralProtection, kVectorGeneralProtection, address, 0);
+        fault.width = 1;
+        fault.write = true;
         return false;
     }
     return true;
@@ -577,17 +599,27 @@ bool Machine::write_virtual16(std::uint32_t address,
     if ((address & kPageOffsetMask) <= kPageSize - 2U) {
         std::uint32_t physical = 0;
         if (!translate(address, Access::Store, physical, fault)) {
+            fault.width = 2;
+            fault.write = true;
             return false;
         }
         if (!write_physical16(physical, value)) {
             fault = memory_fault(FaultKind::GeneralProtection, kVectorGeneralProtection,
                                  address, 0);
+            fault.width = 2;
+            fault.write = true;
             return false;
         }
         return true;
     }
-    return write_virtual8(address, static_cast<std::uint8_t>(value & 0xFFU), fault) &&
-           write_virtual8(address + 1, static_cast<std::uint8_t>((value >> 8) & 0xFFU), fault);
+    if (!write_virtual8(address, static_cast<std::uint8_t>(value & 0xFFU), fault) ||
+        !write_virtual8(address + 1, static_cast<std::uint8_t>((value >> 8) & 0xFFU),
+                        fault)) {
+        fault.width = 2;
+        fault.write = true;
+        return false;
+    }
+    return true;
 }
 
 bool Machine::write_virtual32(std::uint32_t address,
@@ -596,19 +628,31 @@ bool Machine::write_virtual32(std::uint32_t address,
     if ((address & kPageOffsetMask) <= kPageSize - 4U) {
         std::uint32_t physical = 0;
         if (!translate(address, Access::Store, physical, fault)) {
+            fault.width = 4;
+            fault.write = true;
             return false;
         }
         if (!write_physical32(physical, value)) {
             fault = memory_fault(FaultKind::GeneralProtection, kVectorGeneralProtection,
                                  address, 0);
+            fault.width = 4;
+            fault.write = true;
             return false;
         }
         return true;
     }
-    return write_virtual8(address, static_cast<std::uint8_t>(value & 0xFFU), fault) &&
-           write_virtual8(address + 1, static_cast<std::uint8_t>((value >> 8) & 0xFFU), fault) &&
-           write_virtual8(address + 2, static_cast<std::uint8_t>((value >> 16) & 0xFFU), fault) &&
-           write_virtual8(address + 3, static_cast<std::uint8_t>((value >> 24) & 0xFFU), fault);
+    if (!write_virtual8(address, static_cast<std::uint8_t>(value & 0xFFU), fault) ||
+        !write_virtual8(address + 1, static_cast<std::uint8_t>((value >> 8) & 0xFFU),
+                        fault) ||
+        !write_virtual8(address + 2, static_cast<std::uint8_t>((value >> 16) & 0xFFU),
+                        fault) ||
+        !write_virtual8(address + 3, static_cast<std::uint8_t>((value >> 24) & 0xFFU),
+                        fault)) {
+        fault.width = 4;
+        fault.write = true;
+        return false;
+    }
+    return true;
 }
 
 bool Machine::read8(std::uint32_t address, std::uint8_t& value) const {
@@ -852,6 +896,13 @@ StepResult Machine::raise(FaultKind kind,
                           std::uint32_t address,
                           std::uint32_t code) {
     fault_ = {kind, vector, address, code};
+    fault_origin_ = fault_;
+    return {StepResult::Kind::Raised, fault_};
+}
+
+StepResult Machine::raise(const Fault& fault) {
+    fault_ = fault;
+    fault_origin_ = fault;
     return {StepResult::Kind::Raised, fault_};
 }
 
@@ -928,6 +979,7 @@ bool Machine::deliver(std::uint32_t vector,
 
 StepResult Machine::handle_fault(Fault fault, std::uint32_t victim_pc) {
     fault_ = fault;
+    fault_origin_ = fault;
     if (!exceptions_enabled_) {
         return {StepResult::Kind::Raised, fault_};
     }
@@ -1027,9 +1079,7 @@ StepResult Machine::execute(const isa::Instruction& instruction,
     auto fail_align = [&](std::uint32_t address) {
         return raise(FaultKind::Alignment, kVectorAlignment, address);
     };
-    auto fail_fault = [&](const Fault& fault) {
-        return raise(fault.kind, fault.vector, fault.address, fault.code);
-    };
+    auto fail_fault = [&](const Fault& fault) { return raise(fault); };
     auto finish = [&](std::uint32_t new_pc) {
         pc_ = new_pc;
         return StepResult{StepResult::Kind::Retired, {}};
@@ -2061,9 +2111,7 @@ StepResult Machine::execute_matrix(const isa::Instruction& instruction,
     auto fail_ud = [&]() {
         return raise(FaultKind::InvalidOpcode, kVectorInvalidOpcode, instruction_pc);
     };
-    auto fail_fault = [&](const Fault& fault) {
-        return raise(fault.kind, fault.vector, fault.address, fault.code);
-    };
+    auto fail_fault = [&](const Fault& fault) { return raise(fault); };
     auto finish_next = [&]() {
         pc_ = next_pc;
         return StepResult{StepResult::Kind::Retired, {}};

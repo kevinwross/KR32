@@ -5,6 +5,7 @@
 #include "kr32/core/machine.h"
 #include "kr32/dap/dap.h"
 #include "kr32/debug/debug.h"
+#include "kr32/debug/fault_report.h"
 #include "kr32/dis/disassembler.h"
 #include "kr32/os/bootinfo.h"
 #include "kr32/os/kernel_meta.h"
@@ -172,9 +173,61 @@ struct DebugInstruments {
     bool trace_fault = false;
     std::vector<std::uint32_t> page_before;
     bool frame_pointer = false;
+    // --symbols, or the container's own debug info when it is not given. The
+    // labels are only as fresh as the image they came from.
+    std::string symbols_path;
+    std::vector<debug::FaultSymbol> symbols;
 };
 
 DebugInstruments g_debug;
+
+// The fault report: the access, the instruction, the registers and the call
+// chain. `pre_sp` is the SP before the faulting step; the trap frame has already
+// switched stacks, so the machine's current SP is not the one the fault used.
+void print_fault_report(core::Machine& machine,
+                        const core::Fault& fault,
+                        std::uint32_t fault_pc,
+                        std::uint32_t pre_sp,
+                        std::FILE* out) {
+    std::fprintf(out, "FAULT %s vector=%u PC=0x%08X address=0x%08X code=0x%X",
+                 fault_name(fault.kind).c_str(), fault.vector, fault_pc, fault.address,
+                 fault.code);
+    if (fault.width != 0) {
+        const char* access = fault.fetch ? "fetching" : (fault.write ? "writing" : "reading");
+        std::fprintf(out, " (%s %u byte%s)", access, fault.width,
+                     fault.width == 1 ? "" : "s");
+    }
+    std::fprintf(out, "\n");
+    std::fprintf(out, "  pc 0x%08X  %s\n", fault_pc,
+                 debug::fault_label(g_debug.symbols, fault_pc).c_str());
+    std::fprintf(out, "  fp=0x%08X sp=0x%08X r0=0x%08X r1=0x%08X r2=0x%08X r3=0x%08X\n",
+                 machine.reg(7), pre_sp, machine.reg(0), machine.reg(1), machine.reg(2),
+                 machine.reg(3));
+    std::string note;
+    std::vector<debug::FaultFrame> frames = debug::unwind_fault(
+        machine, g_debug.symbols, fault_pc, machine.reg(7), note);
+    std::fprintf(out, "  stack:\n");
+    for (std::size_t index = 0; index < frames.size(); ++index) {
+        std::fprintf(out, "    #%zu 0x%08X  %s\n", index, frames[index].pc,
+                     frames[index].label.c_str());
+    }
+    if (!note.empty()) {
+        std::fprintf(out, "    (%s)\n", note.c_str());
+    }
+    if (frames.size() < 2) {
+        const std::size_t before = frames.size();
+        debug::scan_stack(machine, g_debug.symbols, pre_sp, frames);
+        if (frames.size() == before) {
+            std::fprintf(out, "    (no candidate return addresses)\n");
+        } else {
+            std::fprintf(out, "    scan from sp=0x%08X:\n", pre_sp);
+            for (std::size_t index = before; index < frames.size(); ++index) {
+                std::fprintf(out, "      ~ 0x%08X  %s  (candidate)\n", frames[index].pc,
+                             frames[index].label.c_str());
+            }
+        }
+    }
+}
 
 int run_machine(core::Machine& machine,
                 std::uint64_t max_steps,
@@ -323,12 +376,16 @@ int run_machine(core::Machine& machine,
         }
         if (result.kind == core::StepResult::Kind::Halted) {
             halted = true;
+            // An undeliverable fault halts the machine; the step's fault is the
+            // double fault, so report the preserved origin instead.
+            if (result.fault.kind != core::FaultKind::None) {
+                print_fault_report(machine, machine.fault_origin(), debug_pc,
+                                   debug_sp_before, console ? stderr : stdout);
+            }
             break;
         }
-        std::fprintf(console ? stderr : stdout,
-                     "FAULT %s PC=0x%08X address=0x%08X code=0x%X\n",
-                     fault_name(result.fault.kind).c_str(),
-                     machine.pc(), result.fault.address, result.fault.code);
+        print_fault_report(machine, result.fault, debug_pc, debug_sp_before,
+                           console ? stderr : stdout);
         print_machine(machine, console ? stderr : stdout);
         return 1;
     }
@@ -418,7 +475,7 @@ void print_help() {
         "Options for dis: --base <addr> --start <addr> --max-words <n>\n"
         "Options for vm:  --base <addr> --max-steps <n> (0 = no limit) --ram-size <n> "
         "--trace --stats --fs-root <dir> --read-only --quota <bytes> --arg <value> --input <text> "
-        "--inputfile <path> --console\n"
+        "--inputfile <path> --console --symbols <file>\n"
         "Options for os:  --embedded --bios <rom> --max-steps <n> (0 = no limit) "
         "--ram-size <n> --trace --stats --fs-root <dir> --read-only --quota <bytes> "
         "--arg <value> --input <text> --inputfile <path> --console\n");
@@ -432,7 +489,7 @@ void print_vm_usage() {
     std::printf("Usage: kr32 vm <file> [--bios <rom>] [--os [kernel.bin]] [--embedded] [--base <addr>] "
                 "[--max-steps <n>] [--ram-size <n>] [--trace] [--stats] "
                 "[--fs-root <dir>] [--read-only] [--quota <bytes>] [--arg <value>] "
-                "[--input <text>] [--inputfile <path>] [--console]\n");
+                "[--input <text>] [--inputfile <path>] [--console] [--symbols <file>]\n");
 }
 
 int command_dis(int argc, char** argv) {
@@ -665,6 +722,10 @@ int command_vm(int argc, char** argv) {
             console_mode = true;
             continue;
         }
+        if (argument == "--symbols" && index + 1 < argc) {
+            g_debug.symbols_path = argv[++index];
+            continue;
+        }
         if (argument == "--fs-root" || argument == "--quota" || argument == "--arg" ||
             argument == "--input" || argument == "--inputfile" ||
             argument == "--serial-input") {
@@ -740,6 +801,15 @@ int command_vm(int argc, char** argv) {
     if (embedded_images && !os_mode) {
         std::fprintf(stderr, "kr32 vm: --embedded requires --os\n");
         return 2;
+    }
+
+    if (!g_debug.symbols_path.empty()) {
+        g_debug.symbols = debug::load_fault_symbols(g_debug.symbols_path);
+        if (g_debug.symbols.empty()) {
+            std::fprintf(stderr, "kr32 vm: no function symbols in %s\n",
+                         g_debug.symbols_path.c_str());
+            return 2;
+        }
     }
 
     if (os_mode) {
@@ -906,6 +976,19 @@ int command_vm(int argc, char** argv) {
         if (!load_executable(machine, executable, error)) {
             std::fprintf(stderr, "kr32 vm: %s\n", error.c_str());
             return 1;
+        }
+        // Without --symbols, the container's own debug info names the functions
+        // and carries each frame size, which is what the unwind needs.
+        if (g_debug.symbols.empty()) {
+            debug::Info info;
+            std::string info_error;
+            if (debug::parse_info(executable, info, info_error)) {
+                for (const auto& function : info.functions) {
+                    g_debug.symbols.push_back(
+                        {function.name, function.start, function.end, function.frame});
+                }
+                debug::sort_fault_symbols(g_debug.symbols);
+            }
         }
     } else {
         std::vector<std::uint8_t> flat;
