@@ -1,8 +1,8 @@
 #pragma once
 
-// Guest display declarations. Carries the same declarations as
-// kGuestDisplayHeader in include/kr32/cc/guest_headers.h; see fb.h for why
-// both copies exist.
+// Guest display declarations. sys_display_present is declared for a planned
+// display syscall and has no implementation; the shipped entry points are the
+// gfx_* wrappers in <kr32/gfx.h>.
 
 typedef struct display_surface {
     unsigned int offset;

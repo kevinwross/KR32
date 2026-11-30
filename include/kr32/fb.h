@@ -1,9 +1,8 @@
 #pragma once
 
-// Guest framebuffer declarations. The built-in C and C++ front ends embed this
-// same body from include/kr32/cc/guest_headers.h; a toolchain that reads
-// include paths (krc) reads this file. Keep the two copies identical;
-// tests/unit/test_guest_headers.cpp enforces it.
+// Guest framebuffer declarations, read by krc through the include path the
+// OS build passes. tests/unit/test_guest_headers.cpp compiles them against the
+// krc sysroot.
 
 typedef struct fb_info {
     unsigned int width;

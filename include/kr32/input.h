@@ -1,8 +1,7 @@
 #pragma once
 
-// Guest input declarations. Carries the same declarations as
-// kGuestInputHeader in include/kr32/cc/guest_headers.h; see fb.h for why both
-// copies exist.
+// Guest input declarations, read by krc through the include path the OS build
+// passes.
 
 typedef struct kr32_event {
     unsigned char ascii;

@@ -239,10 +239,8 @@ bool read_binary(const std::string& path, std::vector<std::uint8_t>& bytes,
     return true;
 }
 
-// The krc path leaves the image opaque: the facade returns a .kr32 the real
-// loader parses, and the runtime is the target's own staged pair rather than
-// src/cc's assembly (which needs directives and instructions krc's assembler
-// does not implement).
+// The krc path leaves the image opaque: the facade returns a .kr32 that the
+// real loader parses, and the runtime comes from the target's staged pair.
 std::string krc_join(const char* root, const char* leaf) {
     return std::string(root) + leaf;
 }
@@ -338,7 +336,7 @@ bool compile_with_krc(const std::string& path, container::Image& image,
         options.target = krc::toolchain::Target::Kr32;
         options.cxx = cxx;
         options.debug = true;
-        // The window's BUILD matches `kr32 build`'s default, which optimizes.
+        // The window's Build uses krc's default optimization level.
         options.optimize = 1;
         options.base = 0x10000;
         options.entry = "_start";

@@ -1,9 +1,8 @@
 #pragma once
 
-// Guest console declarations. The built-in C and C++ front ends embed the same
-// declarations from include/kr32/cc/guest_headers.h; a toolchain that reads
-// include paths (krc) reads this file. The former name, <kr32/con.h>, is a
-// reserved DOS device name and could not be a tracked file.
+// Guest console declarations, read by krc through the include path the OS build
+// passes. The former name, <kr32/con.h>, is a reserved DOS device name and
+// could not be a tracked file.
 
 void con_putc(char character);
 void con_puts(const char *text);

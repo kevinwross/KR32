@@ -1,7 +1,7 @@
 #pragma once
 
-// Guest syscall declarations. Carries the same declarations as kGuestSysHeader
-// in include/kr32/cc/guest_headers.h; see fb.h for why both copies exist.
+// Guest syscall declarations, read by krc through the include path the OS build
+// passes.
 
 enum { KR32_STDIN = 0, KR32_STDOUT = 1, KR32_STDERR = 2 };
 int sys_write(int descriptor, const void *buffer, int length);
