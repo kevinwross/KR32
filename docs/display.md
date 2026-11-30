@@ -7,10 +7,11 @@ document keeps the design rationale and the host presentation model. The console
 is now a host terminal device ([terminal.md](terminal.md)); §7 records what
 remains in the guest.
 
-**Owner:** display/hardware stream. The C/C++ compiler and libc stream works
-independently in `src/cc/`, `src/cxx/`, and its own docs; see
-[README.md](README.md). Do not edit this specification in place from another
-stream. Add a note under **Open questions** instead.
+**Owner:** this document owns the display design; the shipped device contract is
+[devices.md](devices.md), and the guest API is [graphics.md](graphics.md). A
+device-contract change edits `devices.md` and the code in the same change; a
+design point still under discussion is recorded under **Open questions** at the
+end of this document rather than in a second place.
 
 ## 1. Summary
 
@@ -241,7 +242,7 @@ with those geometry values, `FRAME = 0`, `FLIP_ERROR = 0`, and clears VRAM.
 The device exposes exactly one committed frame:
 
 ```cpp
-struct DisplayFrame {
+struct CommittedFrame {
     bool enabled;
     std::uint32_t offset;   // byte offset into VRAM
     std::uint32_t width;
@@ -251,13 +252,14 @@ struct DisplayFrame {
     std::uint32_t number;   // committed-frame counter
 };
 
-[[nodiscard]] const DisplayFrame& frame() const;
+[[nodiscard]] const CommittedFrame& frame() const;
 [[nodiscard]] std::span<const std::uint8_t> frame_pixels() const;
 ```
 
 `frame_pixels()` is `height * stride` bytes starting at
-`kFramebufferBase + offset`. It is valid whether or not `enabled` is set; the
-host decides what to paint when disabled. The host must not read `WIDTH`,
+`vram().data() + offset`: the span addresses the device's VRAM copy, not
+`kFramebufferBase` plus the offset. It is valid whether or not `enabled` is set;
+the host decides what to paint when disabled. The host must not read `WIDTH`,
 `FRONT`, or other live registers, and there is no dirty-rectangle channel in
 v1: `fb_present_rect` (graphics.md §3.1) is a guest-side hint reserved for a
 later host.
@@ -349,8 +351,8 @@ the debugger.
 
 > **Superseded design.** The v1 kernel-rendered console (guest grid, dirty
 > rectangles, kernel font, scrollback ring, single-surface policy) shipped with
-> M10 and is replaced by the terminal. `implementation.md` records the
-> replacement as M10.5; the rationale and the measured cost are in
+> M10 and is replaced by the terminal. [implementation.md](../implementation.md)
+> records the replacement as M10.5; the rationale and the measured cost are in
 > [terminal.md](terminal.md) §1.
 
 ### 7.1 What the guest keeps
@@ -500,7 +502,7 @@ fixed here so the device table does not change when one arrives.
 - Add `kKeyboardBase`, register constants, modifier masks, and the event
   packing helpers.
 - Replace `FramebufferDevice`'s public mutable `pixels()` with `vram()` spans
-  and add `DisplayFrame`, `frame()`, `frame_pixels()`, `flip()`, `status()`.
+  and add `CommittedFrame`, `frame()`, `frame_pixels()`, `flip()`, `status()`.
 - Keep `read_pixel`/`write_pixel` for the bus path, but have them operate on
   the span and validate 4-byte fit.
 - Add `KeyboardDevice final : Device` with `push_event`, `pop_event`,
@@ -532,7 +534,7 @@ fixed here so the device table does not change when one arrives.
 - `Layout`: add a tab-strip rect and a screen rect; both are derived from the
   existing top-left region, so no permanent panel is added.
 - State: `screen_tab_active_`, `screen_focus_`, `screen_frame_` cache, cached
-  `DisplayFrame`, and a cached copy of the pixels.
+  `CommittedFrame`, and a cached copy of the pixels.
 - `draw_screen`: refresh the cache when `number` changes, then blit with
   integer scaling or fit.
 - `click`/`key`: tab selection, focus, and routing as in section 7.3.
@@ -587,9 +589,9 @@ Exit: reviewed; open questions resolved or explicitly deferred.
 - Unit and integration tests (section 11.1, 11.2).
 - No host UI changes beyond compiling.
 
-Exit: `unit_test_devices` covers every register rule; a guest assembly program
-can set a mode, fill VRAM, flip, and observe the committed frame from the
-device API.
+Exit: `unit_test_graphics` and `unit_test_terminal` cover every register rule; a
+guest assembly program can set a mode, fill VRAM, flip, and observe the
+committed frame from the device API.
 
 ### D2 — host surface
 
@@ -614,12 +616,12 @@ aperture fast path was not needed.
 ### D5 — programmer graphics API (superseded)
 
 Split into M10.5 (terminal and host renderer, see [terminal.md](terminal.md))
-and M11 (`gfx_*` and `con_*` guest headers, see
-[implementation.md](implementation.md)).
+and M11 (the `gfx_*` and `con_*` guest headers, now shipped; see
+[graphics.md](graphics.md)).
 
 ## 11. Testing
 
-### 11.1 Unit tests (`tests/unit/test_devices.cpp`)
+### 11.1 Unit tests (`tests/unit/test_graphics.cpp`, `test_terminal.cpp`, `test_machine.cpp`)
 
 Framebuffer:
 
@@ -727,11 +729,12 @@ ratios gate.
 
 ### 11.6 CI
 
-- New unit cases live in `tests/unit/test_devices.cpp` and
-  `tests/unit/test_ui.cpp`; the per-source-file CTest loop picks them up.
-- New runtime tests use the existing OS resource lock, since they share
-  `kr32os/build`.
-- `ui_smoke` with `SDL_VIDEODRIVER=dummy` gains a display-window path.
+- New unit cases live in `tests/unit/test_graphics.cpp`,
+  `tests/unit/test_terminal.cpp`, and `tests/unit/test_ui.cpp`; the
+  per-source-file CTest loop picks them up.
+- New OS tests use the images the configure generates under
+  `build/<preset>/os-images`; they do not build KR32OS themselves.
+- `ui_smoke` with `SDL_VIDEODRIVER=dummy` covers window initialization.
 - Headless screenshot tests run where the UI is built; `KR32_BUILD_UI=OFF`
   still builds the core device tests.
 

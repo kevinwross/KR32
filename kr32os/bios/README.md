@@ -34,16 +34,18 @@ writable ROM data.
 - Move to a low mapped stack before enabling paging.
 - The ROM mapping and vector table must be active before paging is enabled.
 
-## Build
+## Building the BIOS
 
-The planned build is:
+The KR32OS build scripts link it with krc; `kr32` is only the runner. The
+equivalent one-step link is:
 
 ```text
-kr32 cc bios/bios.c -S -o build/bios.s
-kr32 as bios/entry.S --object -o build/bios-entry.o
-kr32 as build/bios.s --object -o build/bios.o
-kr32 ld build/bios-entry.o build/bios.o --flat --base 0xFFFF0000 -o build/bios.bin
+krc image --target=kr32 bios/entry.S --base=0xFFFF0000 --entry=bios_entry --flat -o build/bios.bin
 ```
+
+`kr32os/build.ps1` and `build.sh` run that link (through `krc image`) together
+with the kernel and the `.kr32` debug containers, so building the BIOS by hand is
+only for a focused experiment.
 
 The flat BIOS is loaded by `kr32 os` through `--bios` or the sibling `bios.bin`
 resolution rule.

@@ -29,7 +29,7 @@ this file carries only what is specific to this repository.
 ## Definition of done
 
 - [ ] Windows gate: `pwsh -File scripts/run-gate.ps1` - build and tests with the job count sized to the machine
-- [ ] WSL gate: `bash scripts/run-gate.sh` - same rule; Arm64 runs four jobs, others 80% of `nproc`, sanitizer capped at four
+- [ ] WSL gate: `bash scripts/run-gate.sh` - same rule; the script sizes the job count itself: x86_64 is capped at eight, ARM64 uses the processor count, and the sanitizer preset is capped at four
 - [ ] New behaviour has unit or integration coverage
 - [ ] Documentation updated for any change to behaviour, configuration, or public interface
 - [ ] Change committed; the milestone tag is created when a milestone closes
@@ -92,13 +92,13 @@ Target-specific notes:
 
 ## Environment
 
-**Build entry point.** No wrapper script: configure and build with the presets below, passing the installed krc package prefix. Windows: `cmake --preset windows-msvc -DCMAKE_PREFIX_PATH=<krc install>` then `cmake --build --preset windows-msvc-debug`; WSL/Linux: `cmake --preset linux-gcc -DCMAKE_PREFIX_PATH=<krc install>` then `cmake --build --preset linux-gcc`. CMake, Ninja, and ctest are not on `PATH` on Windows; use the full paths in `AGENTS.md`.
+**Build entry point.** No wrapper script: configure and build with the presets below, passing the installed krc package prefix. Use a **Developer PowerShell for Visual Studio 18**, the preferred shell: it puts the MSVC tools, CMake, Ninja, and ctest on `PATH`. In a plain PowerShell those tools are not on `PATH`; use the full paths in `AGENTS.md`. Windows: `cmake --preset windows-msvc -DCMAKE_PREFIX_PATH=<krc install>` then `cmake --build --preset windows-msvc-debug`; WSL/Linux: `cmake --preset linux-gcc-debug -DCMAKE_PREFIX_PATH=<krc install>` then `cmake --build --preset linux-gcc-debug`. The sanitizer preset is `linux-sanitize`.
 
 **The package and the build must share a configuration**; [toolchain-embedding.md](../krcompiler/docs/toolchain-embedding.md) states why. Locally that means `build/windows-msvc` (Debug) configured with `-DCMAKE_PREFIX_PATH=C:/Users/kevin/krc-debug`, and `build/windows-msvc-release` (Release) with `-DCMAKE_PREFIX_PATH=C:/Users/kevin/krc`.
 
 **Doctor.** `.agents/templates/doctor.msvc.ps1` — the delivered starting point, not wired into a wrapper. Exits 0 on BIGBRAIN and reports the MSVC, Windows SDK, and CMake it resolved; run it when a build cannot find its toolchain and quote its output.
 
-**Toolchain.** MSVC 14.51.36231 at `C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64`; CMake 4.3.1-msvc1 and Ninja 1.13.2 bundled with Visual Studio 18 (not on `PATH`); Windows SDK 10 at `C:\Program Files (x86)\Windows Kits\10\Include`; all found with `vswhere` via the doctor. WSL2 Ubuntu 26.04 figures — GCC 15.2.0, Clang 21.1.8, CMake 4.2.3, Ninja 1.13.2 — are from Hukilau (recorded 2026-11-02 in `implementation.md` §1) and have not been re-verified on BIGBRAIN. Guest C/C++ needs an installed `krc-toolchain` package (KRCompiler 4.12+, `KRC_BUILD_TOOLS=ON`) exporting `KRC_SYSROOT` and `KRC_KR32_RUNTIME_DIR`; there is no in-tree fallback.
+**Toolchain.** MSVC 14.51.36231 at `C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\MSVC\14.51.36231\bin\Hostx64\x64`; CMake 4.3.1-msvc1 and Ninja 1.13.2 bundled with Visual Studio 18 (not on `PATH`); Windows SDK 10 at `C:\Program Files (x86)\Windows Kits\10\Include`; all found with `vswhere` via the doctor. WSL2 Ubuntu 26.04 figures — GCC 15.2.0, Clang 21.1.8, CMake 4.2.3, Ninja 1.13.2 — are from Hukilau (recorded 2026-11-02 in `implementation.md` §1) and have not been re-verified on BIGBRAIN. Guest C/C++ needs an installed `krc-toolchain` package (the family prefix here reports `krc 0.2.0`, `KRC_BUILD_TOOLS=ON`) exporting `KRC_SYSROOT` and `KRC_KR32_RUNTIME_DIR`; there is no in-tree fallback.
 
 **Verified on** BIGBRAIN **at** `e146759` (`main`): Windows gate → 40/40 passed, WSL gate → 40/40 passed (`2026-11-21T06:37:48-08:00`).
 

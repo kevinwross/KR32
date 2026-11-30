@@ -1,6 +1,8 @@
 # KR32OS M0-M4 Implementation Plan
 
-Status: **ready for implementation; M0 may start.**
+Status: **implemented through M4.** M0-M4 are complete; this file is the plan as
+approved and the record of its decisions. Current state and deviations are in
+[implementation.md](../implementation.md).
 
 Baseline: `9ec94bb` (`kr32os: decide directory shell and display details`).
 
@@ -37,7 +39,9 @@ Authoritative documents:
 Rules:
 
 - Do not compile KR32OS sources with MSVC, GCC, or Clang.
-- Do not add `kr32os` to the root CMake build.
+- Do not add a host build target for `kr32os`. The root CMake build only runs the
+  guest build script to generate the embedded images; that is the one exception
+  and it invokes krc, not a host compiler.
 - Host code changes are allowed for the OS loader, serial device, UI input, and
   boot metadata; they must keep the root test gates green.
 - Do not silently change a decision recorded in `DESIGN.md`. If implementation
@@ -186,7 +190,8 @@ These are shared by M1-M4 and must be implemented in order.
 
 ### H4 — User build and initrd
 
-- Build user programs with `kr32 cc -S`, the OS `crt0.S`, and `syscall.S`.
+- Build user programs with `krc -S` or `krc -c`, the OS `crt0.S`, and
+  `syscall.S`.
 - Link the user image flat at `0x0040_0000`.
 - `mkinitrd` creates the `K32I` archive:
   - magic `K32I`, version 1;
@@ -397,19 +402,17 @@ cmake --build --preset windows-msvc-debug
 ctest --preset windows-msvc-debug
 cmake --build --preset windows-msvc-release
 ctest --preset windows-msvc-release
-cmake --build --preset windows-ninja
-ctest --preset windows-ninja
 ```
 
 WSL:
 
 ```text
-cmake --build --preset linux-gcc
-ctest --preset linux-gcc
-cmake --build --preset linux-clang
-ctest --preset linux-clang
-cmake --build --preset linux-asan
-ctest --preset linux-asan
+cmake --build --preset linux-gcc-debug
+ctest --preset linux-gcc-debug
+cmake --build --preset linux-clang-debug
+ctest --preset linux-clang-debug
+cmake --build --preset linux-sanitize
+ctest --preset linux-sanitize
 ```
 
 Also run `kr32 --smoke-ui` after UI input changes.

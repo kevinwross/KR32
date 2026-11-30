@@ -1,7 +1,9 @@
 # Debug information and `DebugSession`
 
-M5 adds a debug section to the `.kr32` container and a shared debug model used by
-the CLI today and by the GUI/DAP in later milestones.
+The `.kr32` container carries a `.debug_info` section, and `kr32::debug::Session`
+is the one reader the CLI, the windowed debugger, and the DAP server share. The
+records are produced by the krc compiler and the krld linker, which own the
+format's writer; this document describes what the reader accepts.
 
 ## `.debug_info`
 
@@ -31,14 +33,9 @@ their original numbers. Source-line lookup is scoped to a function’s `F` range
 addresses in runtime/libc code without debug records do not inherit the last
 line of the previous user function.
 
-The libc is compiled with its own source id and `src/cc/libc.c` source records.
-The GUI loads all debug sources and switches the SOURCE panel to the file
-containing the current PC, so stepping into `printf` or `malloc` displays the C
-source and libc locals instead of only assembly.
-
 Labels are resolved against the linked image's symbol table when the debug info
-is loaded. This keeps the format relocatable without changing the object model;
-the linker already preserves the local labels unless `--strip` is used.
+is loaded. That keeps the format relocatable without changing the object model;
+the linker already preserves the local labels unless it is asked to strip them.
 
 A `P` record means the optimizer moved a variable out of its frame slot: the
 promotion passes rewrite the stores, so the slot `V` points at is never written
@@ -53,22 +50,28 @@ because it makes the record depend on a line position again. A span promotion
 instead names the labels that bracket its interval, so its range is a subset of
 the interval and may omit a few instructions at each end.
 
-The object assembler accepts `.debug_info` as a non-alloc debug section. The
-linker concatenates debug payloads at address zero; they are never loaded into
-guest memory.
+The linker writes `.debug_info` as a non-alloc debug section and concatenates
+debug payloads at address zero; they are never loaded into guest memory. `kr32
+size` still lists the section, and `kr32 debug` prints what the reader parsed.
 
 ## `DebugSession`
 
 `kr32::debug::Session` owns a `core::Machine`, the parsed `Info`, breakpoints,
 and captured console output. It exposes:
 
-- `load`, `machine`, `info`, `dump`
+- `load`, `load_os`, `load_raw`, `set_debug_info`
+- `machine`, `core`, `core_count`, `info`, `dump`
 - `set_breakpoint`, `set_breakpoint_enabled`, `clear_breakpoint`,
-  `clear_breakpoints`, `at_breakpoint`, `breakpoint_enabled`
-- `step`, `run`, `step_over`, `step_out`
-- `line_at`, `function_at`, `call_stack`
+  `clear_breakpoints`, `at_breakpoint`, `breakpoint_enabled`, `breakpoints`,
+  `disabled_breakpoints`
+- `step`, `run`, `step_over`, `step_out`, `step_line_in`, `step_line_over`,
+  `step_line_out`
+- `line_at`, `function_at`, `location_at`, `call_stack`
+- `set_threads`, `set_thread_provider`, `refresh_threads`, `threads`,
+  `select_thread`, `selected_thread`
 - `read_variable`, `read_global`, `read_memory`
-- `console`, `clear_console`
+- `console`, `clear_console`, `host_error`
+- `set_arguments`, `set_program_name`, `set_input`, `set_file_dialog`
 
 `step_over` decodes the current instruction and runs through a `CALL` to its
 return address. `step_out` reads the return address from the current frame at
@@ -82,8 +85,8 @@ instruction after `CALL`, without advancing an additional source line.
 kr32 debug app.kr32
 ```
 
-prints the source, functions, globals, variables, types, and line map. The
-future GUI and DAP layers consume the same `Session`.
+prints the source, functions, globals, variables, types, and line map. The GUI
+and DAP server consume the same `Session`.
 
 ## Current limits
 

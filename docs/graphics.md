@@ -1,18 +1,21 @@
-# Graphics and console API (proposal)
+# Graphics and console API
 
-**Status:** proposal. This document defines the API presented to people writing
-KR32 programs. It builds on the display contract in [display.md](display.md).
+**Status:** implemented for KR32OS, with one unused header. The graphics command
+device (page 9) and the host terminal (page 8) are implemented; the user-side
+`gfx_*` wrappers are in `kr32os/libc/gfx.c`, and the tracked guest headers under
+`include/kr32/` are the declarations the OS build and the test images use.
+`<kr32/display.h>`'s `sys_display_present` is declared but has no
+implementation; the shipped surface API is `gfx_create`/`gfx_present` (§3.2).
 
-**Implementation model (2026-11-13).** Drawing runs in the **host**, through the
-graphics command device (page 9, [terminal.md](terminal.md) §3.1), and the
-console is the host terminal (page 8). The functions in this document are the
-guest-facing wrappers; they submit commands and never rasterise. The surface
-convention and the semantics below are unchanged, and the guest cost is one
+**Implementation model.** Drawing runs in the **host**, through the graphics
+command device (page 9, [terminal.md](terminal.md) §3.1), and the console is the
+host terminal (page 8). The functions in this document are the guest-facing
+wrappers; they submit commands and never rasterise, so the guest cost is one
 command per call rather than a pixel loop.
 
-**Owner:** display/hardware stream. The C/C++ compiler and libc stream owns the
-guest headers; section 8 is the hand-off, and nothing here should be
-implemented in the compilers until both streams agree.
+**Owner:** this document owns the guest API; the device contract is
+[terminal.md](terminal.md) and [devices.md](devices.md). The headers are tracked
+in this repository and compiled by krc for the OS build (section 8).
 
 ## 1. Who the API is for
 
@@ -35,7 +38,7 @@ The API is layered so the same drawing code serves all three:
              |                        |
       kr32/gfx.h (drawing)      kr32/gfx.h (drawing)
              |                        |
-   display_present syscall      kr32/fb.h (device)
+   gfx subsystem + syscall 70      kr32/fb.h (device)
              |                        |
              +-------- VRAM ----------+
 ```
@@ -48,21 +51,21 @@ kernel and user mode, and testable on the host.
 
 - A pixel is a 32-bit word `0x00RRGGBB` (XRGB8888), the format defined in
   [display.md](display.md) section 5.4.
-- A surface is:
+- A surface is the shipped handle: an offset into VRAM plus geometry and clip.
 
 ```c
-typedef struct {
-    uint32_t *pixels;  /* first pixel of row 0 */
-    int width;         /* visible pixels per row */
-    int height;        /* visible rows */
-    int stride;        /* pixels between rows; >= width */
+typedef struct gfx_surface {
+    unsigned int offset;  /* byte offset of row 0 inside the framebuffer aperture */
+    int width;            /* visible pixels per row */
+    int height;           /* visible rows */
+    int stride;           /* pixels between rows; >= width */
     int clip_x, clip_y, clip_w, clip_h;  /* current clip rectangle */
 } gfx_surface;
 ```
 
-- `stride` is in **pixels**, not bytes, so `pixels + y*stride + x` is the
-  address of `(x, y)`.
-- A freshly initialized surface has its clip set to `(0, 0, width, height)`.
+- The pixels live at `kFramebufferBase + offset + (y * stride + x) * 4`;
+  `stride` is in **pixels**, not bytes.
+- A freshly created surface has its clip set to `(0, 0, width, height)`.
 - Rectangles are half-open: `(x, y, w, h)` covers `x..x+w-1` and `y..y+h-1`.
 - Coordinates may be negative; primitives clip and never fault.
 - Colors are opaque. There is no alpha and no blending in v1; a future blend
@@ -91,20 +94,20 @@ addresses.
 
 ```c
 typedef struct {
-    uint32_t width;
-    uint32_t height;
-    uint32_t stride_bytes;   /* bytes between rows; note the unit */
-    uint32_t format;         /* 1 */
-    uint32_t frame;          /* committed-frame counter */
+    unsigned int width;
+    unsigned int height;
+    unsigned int stride_bytes;   /* bytes between rows; note the unit */
+    unsigned int format;         /* 1 */
+    unsigned int frame;          /* committed-frame counter */
 } fb_info;
 
-int      fb_probe(void);              /* 0 if "FBR1" is present, else -ENODEV */
-int      fb_mode(int width, int height);  /* 0, -EINVAL, or -ENODEV */
-int      fb_info_get(fb_info *out);
-gfx_surface *fb_back(void);           /* draw here */
-gfx_surface *fb_front(void);          /* currently displayed */
-int      fb_present(void);            /* commit + swap; 0 or -errno */
-int      fb_present_rect(int x, int y, int w, int h);  /* dirty-rect variant */
+int           fb_probe(void);              /* 0 if "FBR1" is present, else -ENODEV */
+int           fb_mode(int width, int height);  /* 0, -EINVAL, or -ENODEV */
+int           fb_info_get(fb_info *out);
+unsigned int *fb_back(void);               /* draw here */
+unsigned int *fb_front(void);              /* currently displayed */
+int           fb_present(void);            /* commit + swap; 0 or -errno */
+int           fb_present_rect(int x, int y, int w, int h);  /* dirty-rect hint */
 ```
 
 `stride_bytes` is named for its unit on purpose: `gfx_surface.stride` above is
@@ -121,29 +124,11 @@ the rectangle costs nothing and is reserved for a later host that uploads a
 sub-rectangle with `SDL_UpdateTexture`. It must not be relied on for
 performance.
 
-### 3.2 User side (`<kr32/display.h>`)
+### 3.2 User side (`<kr32/gfx.h>`)
 
-A user program does not write VRAM. It draws through the graphics command
-device into a surface the host owns, and presents with a flip:
-
-```c
-typedef struct {
-    uint32_t offset;         /* surface offset in VRAM, or 0 for the default */
-    int width, height;       /* surface extent, in pixels */
-    int stride;              /* pixels per row */
-} display_surface;
-
-int sys_display_info(fb_info *info);
-int sys_display_present(void);           /* FLIP; 0 or -errno */
-```
-
-Every drawing call (`gfx_*`, below) becomes a command to the host with the
-surface offset as its first parameter; the host validates the rectangle against
-the surface and the clip. The kernel still intercepts `Ctrl-C` and terminates
-the foreground process, so a program that stops polling input cannot lock the
-shell.
-
-The wrapper hides the command submission:
+A user program does not write VRAM. It asks the kernel for a VRAM surface and
+draws through the command device; the kernel validates and copies the command,
+and the host rasterises:
 
 ```c
 gfx_surface *gfx_create(int width, int height);  /* VRAM-backed handle */
@@ -151,35 +136,34 @@ void gfx_destroy(gfx_surface *surface);
 int  gfx_present(gfx_surface *surface, int x, int y, int w, int h);
 ```
 
-`gfx_create` allocates a VRAM surface through the device; there is no guest
-`calloc` and no pixel copy. `gfx_present` issues a flip; the rectangle is a hint
-until the host gains a partial-present channel.
+These wrappers live in `kr32os/libc/gfx.c`, and `gfx_surface` is the offset-based
+handle from §2. Allocation, presentation, and the command block are described in
+§3.3.
 
-The handle is a small struct in the program's own memory. The pixels are in
-VRAM at `offset`:
+`<kr32/display.h>` declares `display_surface` and `sys_display_present`, but no
+implementation of either exists in the tree and nothing includes the header. The
+shipped entry points are the `gfx_*` wrappers above.
 
-```c
-typedef struct {
-    uint32_t offset;                  /* VRAM offset from gfx_create */
-    int width, height;                /* surface extent, in pixels */
-    int stride;                       /* pixels per row */
-    uint32_t clip_x, clip_y;          /* clip rectangle */
-    uint32_t clip_w, clip_h;
-} gfx_surface;
-```
-
-Drawing calls never touch the pixels; they fill a command block from the handle
-and the arguments. [§3.3](#33-command-submission-sys_gfx) defines the block.
+The kernel still intercepts `Ctrl-C` and terminates the foreground process, so a
+program that stops polling input cannot lock the shell.
 
 ### 3.3 Command submission (`sys_gfx`)
 
 User programs cannot write the device registers, so every call submits a
-command through syscall 60:
+command through syscall 70:
 
 ```c
 typedef struct {
-    uint32_t op;       /* the page-9 command number */
-    uint32_t args[6];  /* meaning per op; unused entries are zero */
+    unsigned int op;                 /* the page-9 command number */
+    unsigned int surface;            /* VRAM byte offset, or 0 for the screen */
+    unsigned int surface_width;
+    unsigned int surface_height;
+    unsigned int surface_stride;     /* pixels per row */
+    int clip_x;
+    int clip_y;
+    int clip_width;
+    int clip_height;
+    unsigned int args[6];            /* meaning per op; unused entries are zero */
 } gfx_command;
 
 int sys_gfx(const gfx_command *command);   /* 0, or -errno */
@@ -203,6 +187,10 @@ allocator can reclaim; that is documented rather than hidden.
 (`COPY_RECT_STRIDED`) and then issues `FLIP`; presenting the screen surface is a
 flip alone. `gfx_pixel`, `gfx_hline`, and `gfx_vline` are one-pixel or one-row
 `FILL_RECT` commands.
+
+These vectors are KR32OS kernel syscalls, implemented by
+`kr32os/kernel/syscall.c`, not by the host's `vm::Host`: the host services are
+vectors 32..43 and 51..59 ([host.md](host.md)).
 
 The syscall numbers are: `sys_gfx` 70, the surface allocator 71, `input_poll`
 72, `input_pending` 73, console control 74 (colour, cursor, clear, present,
@@ -271,16 +259,16 @@ int gfx_text_width(const char *text);
 
 int gfx_text(gfx_surface *s, int x, int y, const char *text,
              uint32_t fg, uint32_t bg);   /* returns advance in pixels */
-int gfx_text_clipped(gfx_surface *s, int x, int y, int max_width,
-                     const char *text, uint32_t fg, uint32_t bg);
 ```
+
+`gfx_text_clipped` is not in the shipped header; it was planned and is deferred
+until a program needs it.
 
 - 10x20 bitmap font, ASCII `0x20..0x7E`; other bytes render as `?`. This is the
   same atlas the terminal uses, so console and graphics text match.
 - `bg` equal to the current background is still written; there is no
   transparency in v1. A `gfx_text_cell` variant that draws only the glyph
   pixels can come later.
-- `gfx_text_clipped` stops at `max_width` and clips the last partial glyph.
 
 ## 6. Console (`<kr32/cons.h>`)
 
@@ -290,25 +278,20 @@ guest wrapper over the terminal page. It is the only part of this API the shell
 uses.
 
 ```c
-int  con_init(void);      /* probes the terminal; -ENODEV if none */
-void con_shutdown(void);
-
-void con_clear(void);     /* COMMAND 1 */
-void con_putc(char c);    /* DATA */
+void con_putc(char character);
 void con_puts(const char *text);
 void con_write(const char *text, int count);
-int  con_printf(const char *format, ...);   /* kernel build only */
-
+void con_clear(void);                 /* COMMAND 1 */
 void con_set_colors(int fg_index, int bg_index);  /* COLOR; 0..15 */
 void con_set_cursor(int visible);                 /* CONTROL bit 0 */
-void con_hide(int hidden);                        /* CONTROL bit 1 */
-void con_present(void);                 /* FLIP */
-
+void con_present(void);               /* FLIP */
+void con_hide(int hidden);            /* CONTROL bit 1 */
 ```
 
-`con_getc` and `con_readline` are kernel-side in v1: a user program reads the
-keyboard with `input_poll` from `<kr32/input.h>`. `con_printf` is likewise
-kernel-only.
+`con_init`, `con_shutdown`, `con_printf`, `con_getc`, and `con_readline` are not
+in the shipped header: the OS probes the device at boot, and kernel-side input
+goes through `<kr32/input.h>`. A program that needs a line reads the keyboard
+itself.
 
 Behavior:
 
@@ -321,10 +304,6 @@ Behavior:
 - At the right margin the cursor wraps; at the bottom the host scrolls the grid.
   Neither costs the guest pixel work.
 - `con_present` is a flip only.
-- `con_getc` polls the keyboard and then serial, so the same shell works in a
-  window and in a headless test.
-- `con_readline` implements echo, backspace, `Ctrl-U`, `Ctrl-C`, and `Ctrl-L`.
-  History is not part of the first version.
 
 Console state is host-side and not exposed; tests use the terminal device
 directly ([display.md](display.md) §11.4). Scrollback is internal to the host.
@@ -349,61 +328,37 @@ int input_poll(kr32_event *event);              /* 1 event, 0 none */
 int input_pending(void);
 ```
 
-`input_wait` and the `input_key_down`/`input_char` helpers are deferred; a
-program loops on `input_poll` and yields between attempts.
-
-Helpers:
-
-```c
-int  input_key_down(const kr32_event *e);   /* type == 0 */
-char input_char(const kr32_event *e);       /* ascii or 0 */
-```
+`input_wait`, `input_key_down`, and `input_char` are deferred and are not in the
+shipped header; a program loops on `input_poll` and yields between attempts.
 
 The packed word from the device maps to the struct byte for byte in little
 endian, so the kernel can copy a word and cast.
 
-## 8. Headers, packages, and the compiler hand-off
+## 8. Headers and the compiler hand-off
 
-The headers exist for a toolchain that reads include paths, such as `krc`:
-`fb.h`, `display.h`, `gfx.h`, `cons.h`, `input.h` and `sys.h` are files under
-`include/kr32/`. `cons.h` replaces the former `con.h`, whose name Windows
-reserves and which could not be a tracked file. The built-in C and C++ front
-ends are filesystem-free and embed the bodies from
-`include/kr32/cc/guest_headers.h` instead (see the `#include` handling in
-`src/cc/cc.cpp` and `src/cxx/preprocessor.cpp`);
-`tests/unit/test_guest_headers.cpp` checks the tracked files. An unknown
-`#include` warns and is dropped under the built-in path, so a typo surfaces at
-compile time rather than at link time.
-
-Header names and contents:
+The headers are tracked files under `include/kr32/`, read by krc through the
+include path the OS build passes. There is no synthesizer and no second embedded
+copy: the OS build includes the repository's `include/` directory, and the C and
+C++ test images do the same.
 
 | Header | Declares |
 | --- | --- |
-| `<kr32/fb.h>` | `fb_info`, `fb_probe`, `fb_mode`, `fb_back`, `fb_front`, `fb_present*` |
-| `<kr32/display.h>` | `display_surface`, `sys_display_info`, `sys_display_present` |
-| `<kr32/gfx.h>` | `gfx_surface`, `GFX_RGB`, drawing and text functions |
-| `<kr32/cons.h>` | `con_*` |
-| `<kr32/input.h>` | `kr32_event`, `input_*` |
-| `<kr32/sys.h>` | the syscall layer: `KR32_STDIN/STDOUT/STDERR`, `sys_write`, `sys_read`, `sys_exit`, `sys_getpid`, `sys_yield`, `sys_brk`, `sys_halt`, `sys_shutdown` |
+| `<kr32/fb.h>` | `fb_info`, `fb_probe`, `fb_mode`, `fb_info_get`, `fb_back`, `fb_front`, `fb_present*` |
+| `<kr32/display.h>` | `display_surface`, `sys_display_present` (declared, not implemented) |
+| `<kr32/gfx.h>` | `gfx_surface`, `gfx_create`, `gfx_destroy`, `gfx_present`, drawing and text functions |
+| `<kr32/cons.h>` | `con_putc`, `con_puts`, `con_write`, `con_clear`, `con_set_colors`, `con_set_cursor`, `con_present`, `con_hide` |
+| `<kr32/input.h>` | `kr32_event`, `input_poll`, `input_pending` |
+| `<kr32/sys.h>` | `KR32_STDIN/STDOUT/STDERR`, `sys_write`, `sys_read`, `sys_getpid`, `sys_yield`, `sys_brk`, `sys_exit`, `sys_halt`, `sys_shutdown` |
 
 Prefixes stay short: `fb_`, `gfx_`, `con_`, `input_`. The headers are already
 scoped by their `<kr32/...>` names, and the freestanding libc exposes
 unprefixed names such as `printf` and `malloc`; there is no `kr32_` symbol
 prefix.
 
-Rules for the front ends:
-
-- Each header is idempotent and self-contained; include guards are implicit
-  because the current synthesizer emits declarations once.
-- They declare only; no macros that depend on compiler internals.
-- `uint32_t`/`uint8_t` are assumed to be already available; the synthesizer
-  should emit the `stdint.h` typedefs if they are not.
-- Unknown headers are currently ignored silently, which means a typo compiles
-  and fails at link time. Consider warning on an unknown `#include`; that is a
-  compiler-stream decision, noted here because it will bite graphics users.
-
-Until the headers exist, guest code can declare the handful of prototypes it
-uses locally. The ABI is plain C, so nothing else is needed.
+The header bodies are self-contained: include guards are `#pragma once`, the
+declarations use `unsigned int`/`int` rather than `<stdint.h>` types, and no
+macro depends on compiler internals. `tests/unit/test_guest_headers.cpp` compiles
+them against the krc sysroot.
 
 ## 9. Performance contract
 
@@ -459,19 +414,17 @@ int main(void) {
 }
 ```
 
-The shipped examples are `kr32os/user/gfxdemo.c` and `kr32os/user/gfxcheck.c`;
-`os_gfx_demo` and `os_gfx_check` boot the OS, run them through the shell, and
-check pixels in the screenshot. Both programs hide the console while the frame
-is on screen, block in `sys_read` for a key or a serial byte, then restore the
-console and return through the normal exit path, so the shell reports a status
-and keeps running instead of the machine halting. The screenshot harness sends
-neither, so it samples the frame; `run_os_gfx_dismiss` sends a byte to cover the
-dismissal path.
+The examples are `kr32os/user/gfxdemo.c` and `kr32os/user/gfxcheck.c`. The OS
+build packs them into the initrd, and they run from the OS shell (`gfxdemo`,
+`gfxcheck`). Both hide the console while the frame is on screen, wait in
+`sys_read` for a key or a serial byte, then restore the console and return
+through the normal exit path, so the shell reports a status instead of the
+machine halting. No CTest row currently drives them; the OS rows boot to the
+shell.
 
 Animated box with dirty rectangles (user mode):
 
 ```c
-#include <kr32/display.h>
 #include <kr32/gfx.h>
 #include <kr32/input.h>
 
@@ -484,8 +437,8 @@ void bounce(void) {
         x += dx; y += dy;
         if (x < 0 || x > 760) dx = -dx;
         if (y < 0 || y > 560) dy = -dy;
-        gfx_fill_rect(s, old_x, old_y, 40, 40, GFX_BLACK);
-        gfx_fill_rect(s, x, y, 40, 40, GFX_RED);
+        gfx_fill_rect(s, old_x, old_y, 40, 40, 0x00000000U);
+        gfx_fill_rect(s, x, y, 40, 40, 0x00FF0000U);
         gfx_present(s, old_x < x ? old_x : x, old_y < y ? old_y : y,
                     80, 80);
     }
@@ -510,47 +463,33 @@ void bounce(void) {
 
 ## 12. Testing
 
-### 12.1 Host unit tests for the drawing core
+### 12.1 Host unit tests for the device
 
-`gfx.c` is portable C with no OS dependencies. Add it to the host test target
-and test it against a plain host buffer:
+`tests/unit/test_graphics.cpp` drives the host `GraphicsDevice` directly: the
+`ID` word, fill with clipping and colour, copy, line endpoints, text read from
+VRAM, flip and the frame counter, strided copy, `SET_SURFACE`, an out-of-range
+text pointer, and an unknown command setting the error bit.
 
-- Fill and clip: negative origins, zero/negative sizes, clip smaller than the
-  surface, clip entirely outside.
-- `gfx_fill_rect` touches exactly the expected pixels and no others (sentinel
-  rows and columns).
-- `gfx_pixel`, hline, vline edge cases at `width-1` and `height-1`.
-- `gfx_frame_rect` for 1x1, 1xN, Nx1.
-- `gfx_line` endpoints, steep and shallow slopes, single point.
-- `gfx_blit` source and destination clipping, `gfx_blit_keyed`, `gfx_blit_mask`
-  bit order.
-- `gfx_text` advances by 8 per character; unknown bytes render.
-- Sentinel checks that no function writes outside the surface allocation.
+`tests/unit/test_terminal.cpp` covers the console: wrapping at 80x30, scroll,
+clear, control characters, colours, hide/show, geometry, no-framebuffer
+behaviour, and the `ID` word.
 
-This is the cheapest and most valuable test layer: no emulator, no window.
+### 12.2 Guest and OS tests
 
-### 12.2 Guest runtime tests
+- `run_os_fixture` and `run_os_embedded` boot the OS, which initialises the
+  terminal, and require the guest to halt with exit 0.
+- `ui_headless_os` and `ui_headless_os_files` render the debugger with the OS
+  images, which exercises the committed-frame path without a window.
 
-- A kernel program clears to a known color, draws a pattern, presents, and the
-  host-side test hashes the committed frame.
-- The console grid is asserted at the cell level for wrapping, scrolling, and
-  control characters, then the frame hash is checked.
-- A user program presents a dirty rectangle; the test checks that pixels
-  outside the rectangle are unchanged.
-- `display_present` validation: bad pointer, bad stride, oversized rectangle,
-  and a rectangle partly off screen (clipped, not an error).
+The guest-side wrappers in `kr32os/libc/gfx.c` are not compiled by the host test
+target; they run only inside the OS image.
 
-### 12.3 Input
+### 12.3 Deferred coverage
 
-- Pure mapping test for host key codes to `kr32_event` (no SDL in the test).
-- `input_poll` order, empty, and overrun behavior.
-- Shift and caps translation through the packed event.
-
-### 12.4 Examples as tests
-
-Each example under `examples/gfx/` is built and run in the emulator; the run
-must halt or produce a stable screen hash. This keeps the API honest because
-the documentation examples are the tests.
+- A user program that presents a dirty rectangle and checks the untouched
+  pixels.
+- A stable screen hash for `gfxdemo`/`gfxcheck` driven from the shell.
+- Input mapping tests through `input_poll`.
 
 ## 13. Open questions
 

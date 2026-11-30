@@ -32,7 +32,7 @@ Each section entry is 32 bytes.
 | --- | --- | --- |
 | 0 | 4 | Name offset in the string table |
 | 4 | 2 | Type: text 1, rodata 2, data 3, bss 4, debug 5, other 0 |
-| 6 | 2 | Flags: alloc 1, write 2, execute 4 |
+| 6 | 2 | Flags: alloc 1, write 2, execute 4, COMDAT 8 (reserved for C++ COMDAT groups) |
 | 8 | 4 | Address (zero in objects) |
 | 12 | 4 | Payload offset (zero for `.bss`) |
 | 16 | 4 | Size in bytes |

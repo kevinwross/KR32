@@ -56,16 +56,21 @@ Use the native ARM64 preset:
 ```sh
 git switch main
 git pull --rebase --ff-only
-cmake --preset linux-arm64-gcc
-cmake --build --preset linux-arm64-gcc --parallel $(( $(nproc) - 1 ))
-ctest --preset linux-arm64-gcc --output-on-failure
+cmake --preset linux-arm64-release -DCMAKE_PREFIX_PATH=<krc install>
+cmake --build --preset linux-arm64-release --parallel $(( $(nproc) - 1 ))
+ctest --preset linux-arm64-release --output-on-failure
 ```
 
-- `linux-arm64-gcc` is the native Debug preset: `g++`, Ninja, UI and tests on.
-- **Do not run `scripts/run-gate.sh`.** That is the WSL gate and assumes a WSL
-  environment. The preset is the ARM64 path.
-- Re-run `cmake --preset linux-arm64-gcc` only when `CMakeLists.txt`,
-  `CMakePresets.json` or `cmake/` changed.
+- `linux-arm64-release` is the native ARM64 preset: `g++`, Ninja, Release, UI
+  and tests on. Build natively; do not cross-compile.
+- The configure needs the installed `krc-toolchain` package prefix, the same one
+  the developer's x64 build uses. A configure without it fails naming the missing
+  sysroot.
+- `scripts/run-gate.sh` also works on ARM64: it asks the family doctor, sizes the
+  job count from `nproc`, and runs the same build and tests. Either path is fine;
+  the preset is the shorter one.
+- Re-run `cmake --preset` only when `CMakeLists.txt`, `CMakePresets.json`, or
+  `cmake/` changed.
 - The UI needs SDL2. If configure fails on SDL2, report it; do not install it.
 - Record the durations. The Pi is slow; that is expected.
 
@@ -79,9 +84,9 @@ Append to `docs/arm64-test-log.md` on `main`. One entry per tested SHA:
 - Host: <hostname>
 - Range: fa7a886..9705ef6, 1 commit
 - Docs-only: no
-- Configure: linux-arm64-gcc — ok, 48 s
-- Build: linux-arm64-gcc — ok, 14 min
-- Test: linux-arm64-gcc — 97/97 passed, 8 min
+- Configure: linux-arm64-release — ok, 48 s
+- Build: linux-arm64-release — ok, 14 min
+- Test: linux-arm64-release — <passed>/<total> passed, 8 min
 - Skipped: none
 - Next: nothing pending
 ```

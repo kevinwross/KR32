@@ -1,8 +1,10 @@
-# Host services and sandbox (M7)
+# Host services and sandbox
 
-The guest reaches the host through `SYSCALL` vectors 32..51. Arguments are in
-`R0..R3`; the result is in `R0`. Error results are small negative values
-(`0xFFFFFFFF`, `0xFFFFFFFC`, ...).
+The guest reaches the host through `SYSCALL` vectors 32..59. Vectors 32..43 and
+51..59 are host services; 44..50 are the thread and futex services, provided by
+`vm::ClusterHost` rather than by `vm::Host`. Arguments are in `R0..R3`; the
+result is in `R0`. Errors are small negative values (`0xFFFFFFFF` for an
+unsupported or failed operation, `0xFFFFFFFC` for a bad argument or buffer).
 
 | Vector | Name | Arguments | Result |
 | --- | --- | --- | --- |
@@ -19,7 +21,7 @@ The guest reaches the host through `SYSCALL` vectors 32..51. Arguments are in
 | 42 | argc | — | guest argument count |
 | 43 | arg | index, buffer, size | copied length |
 | 44 | thread_create | entry, arg, stack_size | handle or `-1` |
-| 45 | thread_join | handle | exit code (guest join is stage-2) |
+| 45 | thread_join | handle | exit code |
 | 46 | thread_yield | — | 0 |
 | 47 | thread_exit | code | halts the thread |
 | 48 | futex_wait | address, expected | 0 blocked, 1 value mismatch |
@@ -40,23 +42,28 @@ per `core::Cluster` core and advances one core turn at a time. A thread handle
 is `core + 1`; a mismatch in `futex_wait` returns immediately with `1`, and a
 matching wait suspends the thread until `futex_wake`. Guest `thread_join` blocks
 by servicing other runnable cores until the target exits and returns its exit
-code. Each thread receives a TCB at `R11` with the frozen offsets in
-`docs/abi.md` and a 128-byte FPR save area.
+code. Each thread receives a TCB at `R11` with the offsets in
+`include/kr32/vm/threads.h`: a 160-byte header (self, id, stack bounds, transform
+stack pointer, FPR save pointer, current exception, TLS block) followed by a
+128-byte FPR save area. The guest ABI that fixes those offsets is
+[abi.md](abi.md), which KRCompiler inherits for KR32.
 
 Open flags: bits 0..1 select read/write (`0` read, `1` write, `2` both),
 bit 2 creates, bit 3 truncates, bit 4 appends.
 
 ## Runtime wrappers
 
-The C runtime supplies `getchar`, `open`, `close`, `read`, `write`, `seek`,
-`sys_time`, `sys_random`, `sys_argc`, and `sys_arg`. `putchar` and `exit`
-remain in the same path. The built-in `<stdio.h>`/`<string.h>`/`<stdlib.h>`
-prototypes expose the console, memory, string, and file helpers.
+The krc sysroot and KR32 runtime supply the C wrappers over these vectors —
+`getchar`, `open`, `close`, `read`, `write`, `seek`, `sys_time`, `sys_random`,
+`sys_argc`, and `sys_arg` — together with the standard headers that declare
+them. This repository ships only the guest device and syscall headers under
+`include/kr32/`; [libc.md](libc.md) lists them.
 
-The standalone debugger `Session` also handles vectors `32..43` and `51`. It
-uses a host instance rooted at the current directory for file I/O, so a file
-selected through the dialog can be opened by the guest. Paths outside that root
-remain blocked unless they came from a native dialog selection.
+The standalone debugger `Session` installs its own handler for vectors 32..43,
+46, 50, and 51, and delegates 35..41 and 51 to a `vm::Host` rooted at the current
+directory, so a file selected through the dialog can be opened by the guest.
+Vectors 44, 45, 47..49, and 52..59 are not served there: a guest that needs
+threads, futexes, or the extra file calls runs under `kr32 vm`.
 
 ## File dialogs
 
@@ -98,11 +105,13 @@ directories; `st_mtime` is the host file timestamp in seconds. `unlink` and
 
 `HostOptions` controls:
 
-- `fs_root`: root directory for guest paths.
+- `fs_root`: root directory for guest paths, `.` by default.
 - `read_only`: rejects every write/open-for-write.
-- `quota`: maximum bytes written through the host.
+- `quota`: maximum bytes written through the host, 1 MiB by default.
 - `args`: strings returned by `argc`/`arg`.
-- `input`: text consumed by `getchar`.
+- `input`: text consumed by `getchar` before stdin.
+- `console`: read a line from stdin when `input` is exhausted, so a session stays
+  interactive after an `--inputfile` script.
 
 Guest paths must be relative. Absolute paths and any `..` component are
 rejected before the path is resolved. The resolved path must remain below the
@@ -111,14 +120,17 @@ canonical root. The host checks this on every open.
 CLI:
 
 ```text
-kr32 vm app.kr32 --fs-root sandbox --read-only --quota 4096 --arg hello
-kr32 build examples/fileio.c --run --fs-root sandbox
+kr32 vm fileio.kr32 --fs-root sandbox --read-only --quota 4096 --arg hello
 ```
+
+Build the image first with `krc` and `krld`; KRCompiler
+`docs/krc-user-manual.md` gives the exact link line and the runtime objects it
+needs.
 
 ## Shell
 
-`kr32 shell` accepts `as`, `build`, `cc`, `debug`, `dis`, `ld`, `run`, `size`,
-`vm`, `version`, `history`, `clear`, and `exit`. It keeps history and works from
+`kr32 shell` accepts `debug`, `dis`, `run`, `size`, `vm`, `version`, `history`,
+`clear`, and `exit`; `run` is the `vm` alias. It keeps history and works from
 piped input for scripted tests.
 
 ## DAP

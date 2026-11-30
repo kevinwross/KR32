@@ -3,29 +3,32 @@
 Instructions for running and debugging externally compiled KR32 binaries with
 the `kr32.exe` built in this repository.
 
-This is written for a compiler/runtime author. It assumes the other toolchain
-emits KR32 machine code; it does not require the KR32 C or C++ compilers.
+This is written for a compiler/runtime author. It assumes another toolchain
+emits KR32 machine code; nothing here needs the krc C or C++ compiler, though
+`krld` is the supported way to turn assembly into a `.kr32` image.
 
 The host build used here:
 
 ```text
-C:\Users\kevin\source\repos\KR32\build\windows-msvc\Debug\kr32.exe
+C:\Users\kevin\repos\kr32\build\windows-msvc\Debug\kr32.exe
 ```
 
 Linux equivalent:
 
 ```text
-/mnt/c/Users/kevin/source/repos/KR32/build/linux-gcc/kr32
+~/mirrors/kr32/build/linux-gcc-debug/kr32
 ```
 
 Tool version:
 
 ```text
-kr32 0.1.0 (ISA 0.2-draft, container 1, M7 host services)
+kr32 0.3.0 (ISA 1, container 1, M7 host services)
 ```
 
-No SDL2 DLL is required for `vm`, `dis`, `debug`, or `dap`. It is only needed
-for the GUI.
+The default Windows build links the windowed debugger into the same executable,
+so `SDL2.dll` is a load-time dependency of every command, `vm` and `dis`
+included. It must sit next to `kr32.exe`; only the GUI opens a window. A build
+configured with `KR32_BUILD_UI=OFF` has no SDL2 dependency at all.
 
 ---
 
@@ -34,20 +37,26 @@ for the GUI.
 If your compiler emits a **flat binary**:
 
 ```powershell
-$KR32 = "C:\Users\kevin\source\repos\KR32\build\windows-msvc\Debug\kr32.exe"
+$KR32 = "C:\Users\kevin\repos\kr32\build\windows-msvc\Debug\kr32.exe"
 & $KR32 vm .\tests\hello.bin --base 0x00010000 --max-steps 5000000 --stats
 ```
 
-If your compiler emits a **KR32 `.kr32` object**, link and run it:
+If it emits **KR32 assembly**, assemble and link it with `krld`:
 
 ```powershell
-& $KR32 as .\tests\hello.s --object -o .\tests\hello.o
-& $KR32 ld .\tests\hello.o --base 0x00010000 -o .\tests\hello.kr32
+$KRLD = "C:\Users\kevin\repos\build\family-prefix\bin\krld.exe"
+& $KRLD .\tests\hello.s --base=0x00010000 -o .\tests\hello.kr32
 & $KR32 vm .\tests\hello.kr32
 ```
 
-For source-level DAP or GUI debugging, use a `.kr32` **executable**. A raw
-`.bin` cannot be loaded by `dap` or `gui`.
+If it emits KR32 objects, pass them to the same link:
+
+```powershell
+& $KRLD .\tests\hello.kro --base=0x00010000 -o .\tests\hello.kr32
+```
+
+For source-level DAP or GUI debugging, use a `.kr32` **executable** that carries
+`.debug_info`. A raw `.bin` cannot be loaded by `dap` or `gui`.
 
 ---
 
@@ -80,8 +89,11 @@ base and instruction stream 4-byte aligned.
 | Alignment | stack top and argument block are 16-byte aligned |
 
 `--base` changes the load address and initial PC. It does not change the stack
-top. The standalone `vm` command identifies containers by the `.kr32` **file
-extension**, not by magic; a raw image must not be named `.kr32`.
+top. `vm` decides whether a file is a container by its `K32\0` magic, not by its
+name: a raw image loads as a flat image even if it is named `.kr32`, and a
+container loads as a container whatever its name. A raw file must be the
+machine code you want to execute; a header of any kind is executed as
+instructions.
 
 ```powershell
 & $KR32 vm .\hello.bin --base 0x00010000
@@ -152,9 +164,9 @@ testing a BIOS/boot image.
 
 ## 3. Standard input and output
 
-### 3.1 There is no terminal stdin
+### 3.1 Standard input is a script, then optionally a terminal
 
-The CLI does not attach a TTY. Guest input is a finite preloaded string:
+By default guest input is a finite preloaded string:
 
 ```powershell
 & $KR32 vm .\app.bin --base 0x10000 --input "2`n3`n"
@@ -167,9 +179,11 @@ Bash/WSL:
 ```
 
 The host `getchar` syscall consumes this string and returns `0xFFFFFFFF`
-(`-1`) when it is empty. It does not block waiting for a real keyboard.
-`--serial-input` is for KR32OS serial devices; standalone `vm` tests use
-`--input`.
+(`-1`) when it is empty. `--inputfile <path>` reads the same text from a file and
+then continues from stdin; `--console` makes stdin the guest console from the
+start and sends the trailer to stderr. Without either option the run does not
+block. `--serial-input` is for the KR32OS serial device and is not a stdin
+substitute for a standalone `vm` test.
 
 ### 3.2 Guest output is `putchar`, not POSIX `write(1)`
 
@@ -233,7 +247,7 @@ error contract.
 ### 4.1 Basic invocation
 
 ```powershell
-$KR32 = "C:\Users\kevin\source\repos\KR32\build\windows-msvc\Debug\kr32.exe"
+$KR32 = "C:\Users\kevin\repos\kr32\build\windows-msvc\Debug\kr32.exe"
 
 & $KR32 vm .\tests\program.bin `
   --base 0x00010000 `
@@ -246,7 +260,7 @@ $code = $LASTEXITCODE
 Bash:
 
 ```bash
-KR32=/mnt/c/Users/kevin/source/repos/KR32/build/linux-gcc/kr32
+KR32=~/mirrors/kr32/build/linux-gcc-debug/kr32
 "$KR32" vm tests/program.bin \
   --base 0x00010000 \
   --input $'7\n' \
@@ -261,7 +275,14 @@ code=$?
 
 - `SYSCALL #32` sets the guest exit code.
 - `HALT` without an explicit exit syscall uses `R0 & 0xFF`.
-- A fault prints `FAULT ...` and returns `1`.
+- A fault with no deliverable handler halts the core. The run prints the fault
+  report — `FAULT <kind> vector=… PC=… address=… code=…` with the access width
+  and direction, the labelled instruction, the registers, and the frame chain —
+  then `HALTED exit=N` and returns `N`, where `N` is `R0 & 0xFF`. After the
+  default startup `R0` is `argc` (1 with no `--arg`), so the usual report is
+  `exit=1`; with two `--arg` values it is `exit=3`. `--trace-fault` additionally
+  prints every fault that a handler delivers, which a healthy boot has plenty
+  of.
 - Reaching `--max-steps` prints `LIMIT after ...` and returns `1`.
 
 The default step limit is `1,000,000`. For compiler-generated code, pass a
@@ -294,7 +315,7 @@ If your test driver is Python, use an argument list and read both streams:
 ```python
 import subprocess
 
-kr32 = r"C:\Users\kevin\source\repos\KR32\build\windows-msvc\Debug\kr32.exe"
+kr32 = r"C:\Users\kevin\repos\kr32\build\windows-msvc\Debug\kr32.exe"
 result = subprocess.run(
     [kr32, "vm", "tests/program.bin",
      "--base", "0x00010000",
@@ -341,15 +362,15 @@ with open(target, "w", encoding="ascii") as out:
         out.write(f"    .word 0x{word:08X}\n")
 ```
 
-Generate, assemble, and link:
+Generate, assemble, and link — `krld` assembles the `.S` and writes the
+container:
 
 ```powershell
 python .\wrap_flat.py .\tests\program.bin .\tests\program_wrapped.S
-& $KR32 as .\tests\program_wrapped.S --object -o .\tests\program_wrapped.o
-& $KR32 ld .\tests\program_wrapped.o --base 0x00010000 -o .\tests\program.kr32
+& $KRLD .\tests\program_wrapped.S --base=0x00010000 -o .\tests\program.kr32
 ```
 
-The `--base` passed to `ld` must match the address the flat binary was built
+The `--base=` passed to `krld` must match the address the flat binary was built
 for. The wrapper becomes one `.text` section and does not preserve original
 section names or writable-data flags; it is a runnable image, not a faithful
 reconstruction of your linker's section layout.
@@ -363,15 +384,14 @@ Verify the executable and entry with:
 
 ### 5.2 Better: emit KR32 objects directly
 
-If your compiler can emit KR32 assembly or a KR32 object, avoid the wrapper:
+If your compiler can emit KR32 assembly or a KR32 object, avoid the wrapper.
 
 ```powershell
-& $KR32 as .\tests\program.s --object -o .\tests\program.o
-& $KR32 ld .\tests\program.o --base 0x00010000 -o .\tests\program.kr32
+& $KRLD .\tests\program.s --base=0x00010000 -o .\tests\program.kr32
 ```
 
 This preserves `_start`, sections, symbols, and any `.file`/line debug records
-you emit.
+you emit. A `.kro` object from `krc -c` links the same way.
 
 ---
 
@@ -445,9 +465,8 @@ Important limitations:
 - `stepOut` requires frame metadata; with no `F` records it falls back to a
   single instruction.
 
-For source-level DAP, emit KR32 debug records (`.file`, `L`, and `F` records)
-and produce the `.kr32` with `kr32 as --object` + `kr32 ld`; `kr32 debug`
-prints the resulting source/function/line tables:
+For source-level DAP, emit KR32 debug records and produce the `.kr32` with
+`krld`; `kr32 debug` prints the resulting source/function/line tables:
 
 ```powershell
 & $KR32 debug .\tests\program.kr32
@@ -466,7 +485,7 @@ After `initialize` and the `initialized` event:
   "type": "request",
   "command": "launch",
   "arguments": {
-    "program": "C:\\Users\\kevin\\source\\repos\\KR32\\tests\\program.kr32"
+    "program": "C:\\Users\\kevin\\repos\\kr32\\tests\\program.kr32"
   }
 }
 ```
@@ -478,15 +497,16 @@ client library.
 
 ## 7. GUI debugging (optional)
 
-The GUI also requires a `.kr32`:
+The GUI accepts a `.kr32` executable or a C/C++ source; a source is compiled and
+linked with krc first. A flat `.bin` must be wrapped first with the procedure in
+section 5:
 
 ```powershell
 & $KR32 gui .\tests\program.kr32
 ```
 
 The GUI can set instruction breakpoints in the disassembly gutter and inspect
-registers/memory even when no source debug records exist. If you only have a
-flat `.bin`, wrap it first with the procedure in section 5.
+registers/memory even when no source debug records exist.
 
 For KR32OS itself, use:
 
@@ -523,7 +543,7 @@ That is unrelated to a standalone compiler test binary.
 | --- | --- |
 | `image does not fit at 0x...` | `--base` too high or image larger than RAM |
 | `LIMIT after N steps` | program did not exit; increase `--max-steps` or fix startup |
-| `FAULT ...` | bad opcode, alignment, or faulting load/store |
+| `FAULT ...` | a fault had no deliverable handler; the report names the access, the instruction and the stack. Pass `--symbols` (a `krc --dump-symbols` listing) when the image has no `.debug_info` |
 | Guest prints nothing | output went through `write(1)` instead of `SYSCALL #33` |
 | `getchar` returns immediately at `-1` | no `--input` text, or input already consumed |
 | DAP says `not an executable` / container error | passed a raw `.bin` instead of `.kr32` |

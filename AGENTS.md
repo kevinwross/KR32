@@ -13,10 +13,10 @@ kr32 is a 32-bit teaching computer: its ISA, emulator, `.kr32` container, debugg
 
 ```sh
 # WSL / Linux: configure once, then the gate (build + ctest) after every change
-cmake --preset linux-gcc -DCMAKE_PREFIX_PATH=<krc install>
-cmake --build --preset linux-gcc      # always rebuild before ctest: a failed -Werror
-                                      # build leaves yesterday's binary, which still "passes"
-bash scripts/run-gate.sh              # full gate; job count sized to the machine
+cmake --preset linux-gcc-debug -DCMAKE_PREFIX_PATH=<krc install>
+cmake --build --preset linux-gcc-debug   # always rebuild before ctest: a failed -Werror
+                                         # build leaves yesterday's binary, which still "passes"
+bash scripts/run-gate.sh                 # full gate; job count sized to the machine
 ```
 
 ```powershell
@@ -26,7 +26,7 @@ $cmake = "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\Comm
 pwsh -File scripts/run-gate.ps1       # full gate: build + ctest
 ```
 
-While iterating, run only the focused tests for the code touched — `kr32_tests.exe --source-file="*test_<area>.cpp"`, or a single `ctest` entry — and run the full gate before the commit. The sanitizer gate is `cmake --preset linux-asan -DCMAKE_PREFIX_PATH=<krc install>` then build and `ctest` on the same preset.
+While iterating, run only the focused tests for the code touched — `kr32_tests.exe --source-file="*test_<area>.cpp"`, or a single `ctest` entry — and run the full gate before the commit. The sanitizer gate is `cmake --preset linux-sanitize -DCMAKE_PREFIX_PATH=<krc install>` then build and `ctest` on the same preset.
 <!-- project:commands -->
 
 The three surfaces below are all loaded; this file is the only place standing orders live.

@@ -1,13 +1,17 @@
 # Debugging instruments
 
-Four command-line options that turn a run of a VM into a measurement. They were
+Command-line options that turn a run of a VM into a measurement. They were
 written during a hunt for one defect — an immediate shift that selected the wrong
 direction, so every scaled index in every compiled program came out zero — which
 took twenty-five rounds because none of these existed. Each one answers a question
 that reading a listing cannot.
 
 The options below are implemented in `kr232` (`kr232/src/main.cpp`) and, with
-the same names and output, in `kr32`, `kr16` and `kr216`.
+the same names and output, in `kr32`, `kr16` and `kr216`. `kr32` additionally
+implements `--trace-tail`, `--trace-leave`, `--trace-sp`, and `--trace-fault`,
+which print the recent PC ring, a return that leaves the loaded image, the first
+step whose `SP` moves above `0x0100_0000`, and every delivered fault; they are
+described at the end of this document.
 
 ## `--watch <address>`
 
@@ -36,9 +40,9 @@ the shift bug's symptom: a pointer "incrementing by one" between iterations.
 instruction ran?*
 
 Stops at the instruction whose address matches, prints the argument registers
-(R2–R8), the frame and stack pointers, and the words below the frame pointer, then
-exits. `--break-max` keeps going and repeats the dump for the next `n` hits, which
-turns a call site into a sequence.
+and `SP`, and the words at and above `SP`, then exits. `--break-max` keeps going
+and repeats the dump for the next `n` hits, which turns a call site into a
+sequence. On kr32 the dump is `R0` and `R2`–`R7`, `SP`, and `[SP]`…`[SP+32]`.
 
 ```sh
 kr232 vm program.kr232 --break 0x1885fc --break-max 30
@@ -48,9 +52,9 @@ break at 0x001885fc: r2=0x07ffff70 r3=0x0000077c … fp=0x07fffff8 sp=0x07fffd54
 ```
 
 **Implementation.** Before each step, compare `machine.pc()` with the address. The
-frame dump reads the eight words below `machine.reg(13)` through the ordinary
-memory API; an address register dump (`[r8-8] … [r8+16]`) is equally useful and is
-what a later revision printed.
+frame dump reads the words at and above `SP` through the ordinary memory API.
+On kr32 the frame pointer is `R7` (`docs/abi.md`), not `R13`; the `--watch-fp`
+instrument below follows the machine's real frame register.
 
 **The defect class.** Wrong arguments at a call boundary: a caller passing garbage,
 a callee reading the wrong slot, a register clobbered between two functions.
@@ -86,15 +90,18 @@ address is a slot collision, visible in one run.
 
 **Question it answers:** *does the frame pointer ever move?*
 
-Prints a line whenever `r13` changes, with the PC.
+Prints a line whenever the machine's frame register changes, with the PC. That is
+`R13` on kr232 and kr216 and `R7` on kr32.
 
 ```sh
-kr232 vm program.kr232 --watch-fp
+kr32 vm program.kr32 --watch-fp
 fp 0x00000000 -> 0x07fffff8 at pc=0x00166a62
 ```
 
-**Implementation.** Same shape as `--watch`: record `machine.reg(13)` before the
-step, compare after.
+**Implementation.** Same shape as `--watch`: record the frame register before the
+step, compare after. On kr32 the register is `R7`; an instrument that watched
+`R13` there printed a counter climbing once per call and produced a confident,
+false answer.
 
 **The defect class.** It is a *negative* instrument, and that is its value. During
 the hunt I concluded from arithmetic that the frame pointer must be drifting; one
@@ -136,6 +143,22 @@ The instruction was `st [fp-96], r6` after `shl r7, #2`, and `shl r7, #2` was th
 bug: it shifted right. A five-line assembly test of the shift — `ld r7, #1; shl r7,
 #2`, break after, expect `r7 = 4` — now exists in `kr232/tests/test_machine.cpp` and
 would have caught it in the first hour.
+
+## The kr32 trace options
+
+Four more instruments exist only in `kr32`. They answer questions about a run that
+has already gone wrong, where the register dump is too late:
+
+| Option | Prints | When it helps |
+| --- | --- | --- |
+| `--trace-tail` | the last 4096 PCs, oldest first, after a clean halt | a wild jump is visible only in the instructions before it, which the fault handler has already left; the tail is not printed when `--max-steps` stops the run with `LIMIT` |
+| `--trace-leave` | `leave at pc=… -> pc=… sp=…` and the words at `SP` | a `RET` popped a target outside the range the instrument assumes for a loaded image, `0x0002_0000..0x0003_FFFF`; a different link base makes this report every return |
+| `--trace-sp` | `sp-lost at pc=…: … -> …` | the first step whose `SP` moved to `0x0100_0000` or above, before the trap frame is built with that `SP` |
+| `--trace-fault` | `fault pc=… vector=… address=… code=…` | every delivered fault except a software interrupt, so a healthy boot is not reported as a fault storm |
+
+`--trace-tail`, `--trace-leave`, and `--trace-sp` are heuristics tuned to the
+image range used during the hunt that produced them; read their output as a lead,
+not as a diagnosis. `--trace-fault` reads the delivery itself and is exact.
 ## Porting notes
 
 The four options exist in `kr232`, `kr32`, `kr16` and `kr216` under the same names.
@@ -144,12 +167,50 @@ Each port adapts three things, and each port's commit records which it verified.
 | Machine | Word watched | Registers dumped by `--break` | Frame register |
 |---|---|---|---|
 | kr232 | 32-bit | r2–r8, FP, SP | r13 |
-| kr32 | 32-bit | r2–r5, SP | r13 |
+| kr32 | 32-bit | R0, R2–R7, SP, `[SP]`…`[SP+32]` | R7 |
 | kr16 | 16-bit (two bytes) | r0–r4 and PC | none: kr16 keeps PC and SP outside the register file |
 | kr216 | 16-bit | r2–r9, then FP and SP | r13 |
 
 `--watch-fp` reports nothing on a machine with no frame register, which is a
 statement about the machine, not a failure of the instrument.
+
+## The fault report (`--symbols`)
+
+A fault with no deliverable handler used to print only `HALTED exit=N`; it now
+prints what failed and where:
+
+```sh
+kr32 vm crash.kr32
+FAULT general-protection vector=5 PC=0x00010078 address=0x00000000 code=0x0 (reading 4 bytes)
+  pc 0x00010078  boom+0x0024
+  fp=0x0800FFB0 sp=0x0800FFB0 r0=0x00000000 r1=0x08000000 r2=0x00000000 r3=0x00000000
+  stack:
+    #0 0x00010078  boom+0x0024
+    #1 0x000100A4  main+0x0018
+    #2 0x00010014
+    (pc is not in a known function)
+```
+
+- The header keeps its historical `FAULT <name> vector=… PC=… address=… code=…`
+  fields and appends the access shape the virtual access wrappers record:
+  `(reading|writing|fetching N bytes)`. `Fault::width`, `write` and `fetch` are
+  new; instruction traps keep width 0 and get no suffix.
+- `Machine::fault_origin()` keeps the first fault of the step. Without it,
+  `handle_fault`'s escalation to `DoubleFault` replaced the address the report
+  needs; `StepResult::fault` still reports the double fault, so the privilege
+  test is unchanged.
+- `--symbols <file>` takes a `krc --dump-symbols` listing. A container run
+  without it reads the same names and **frame sizes** from the image's
+  `.debug_info`, so labels normally work with no flag at all.
+- The unwind is per-function, unlike kr232: the saved R7 is at `[R7+frame]` and
+  the return address at `[R7+frame+4]`, where `frame` is the listing's value for
+  the function containing the return address. Unknown functions, a frame-less
+  function, a non-rising FP or an FP outside RAM stop the walk with a note.
+- When fewer than two frames are found, the 256 bytes above the pre-fault SP are
+  scanned for words inside known functions and printed as `(candidate)`: a local
+  that holds a code address is indistinguishable, so they are not called frames.
+- Startup `_start` has no symbol in the krc images, so the outermost frame prints
+  bare. kr32 has no display transcript; the guest console is already printed.
 
 **What has been seen working**, as opposed to implemented:
 

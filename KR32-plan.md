@@ -1,9 +1,13 @@
 # KR32 — Virtual CPU and Toolchain Plan
 
-> **Status:** draft 0.2 — planning. The decision log in §10 records what has
-> actually been agreed; everything else is a proposal or an open question.
+> **Status:** historical architecture and decision record. It records the design
+> as agreed during planning; where the tree has moved on, this document is the
+> record of the intent, not of the current state. In particular the toolchain is
+> now KRCompiler's `krc`/`krld`, not part of `kr32`. §10 remains the decision log;
+> current state is in [implementation.md](implementation.md) and
+> [docs/README.md](docs/README.md).
 >
-> **Working directory:** `C:\Users\kevin\source\repos\KR32`.
+> **Working directory:** `C:\Users\kevin\repos\kr32`.
 >
 > **Implementation tracker:** [implementation.md](implementation.md).
 >
@@ -32,9 +36,9 @@ These are candidates to confirm in the interactive session.
 2. **A deterministic reference emulator** — same image, same initial state, same
    final state, every run. Determinism is a testability feature, not an
    implementation detail.
-3. **A complete toolchain in one executable** — assembler, linker,
-   disassembler, image format, C/C++ compilers, CLI, shell, and a windowed
-   debugger, all in one `kr32` binary.
+3. **A complete toolchain, split across two owners** — the assembler, linker, C
+   and C++ compilers, and libc in KRCompiler's `krc`/`krld`; the disassembler,
+   image loader, debugger, CLI, shell, and windowed debugger in `kr32`.
 4. **Honest scope** — each milestone has an exit criterion and the spec names
    what is deliberately out of scope.
 5. **Spec-first development** — the frozen encoding lives in a versioned

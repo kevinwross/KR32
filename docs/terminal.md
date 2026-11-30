@@ -2,7 +2,7 @@
 
 **Status:** implemented 2026-11-13, tagged `m10.5`. The terminal device (page 8),
 the graphics command device (page 9), the kernel driver, and the font atlas are
-in; [implementation.md](implementation.md) records the deviation that the
+in; [implementation.md](../implementation.md) records the deviation that the
 renderer primitives live in `GraphicsDevice` rather than a separate class.
 
 **Decisions taken 2026-11-13:** 10x20 cells (80x30 grid); one host renderer
@@ -11,10 +11,10 @@ renderer and draws last, with an explicit hide/show; immediate-register graphics
 commands first, a FIFO only if measured; no escape sequences in v1; scrollback
 stays internal; the work is its own milestone before M11.
 
-**Owner:** display/hardware stream. The device contract here is normative once
-implemented; [display.md](display.md) §11 describes the console this replaces,
-and [graphics.md](graphics.md) §7 defines the `con_*` API whose implementation
-changes.
+**Owner:** this document is normative for the terminal and graphics-command
+devices. [devices.md](devices.md) places them in the MMIO map,
+[display.md](display.md) describes the design they replaced, and
+[graphics.md](graphics.md) defines the `con_*` API implemented through them.
 
 ## 1. Why
 
@@ -52,7 +52,7 @@ New MMIO page 8 at `0xFFF0_8000`:
 | --- | --- | --- | --- | --- |
 | `0x00` | `DATA` | WO | 0 | Write one character; the low 8 bits are used |
 | `0x04` | `STATUS` | RO | | Bit 0 `READY` (always set), bits 8..15 columns, bits 16..23 rows |
-| `0x08` | `CONTROL` | RW | 0 | Bit 0 cursor visible, bit 1 console hidden |
+| `0x08` | `CONTROL` | RW | 1 | Bit 0 cursor visible, bit 1 console hidden |
 | `0x0C` | `COMMAND` | WO | 0 | 1 clear screen, 2 full reset |
 | `0x10` | `COLOR` | RW | `0x07` | Bits 0..3 foreground palette index, bits 4..7 background |
 | `0x14` | `ID` | RO | `0x5445_524D` | Magic, "TERM" |
@@ -74,11 +74,12 @@ New MMIO page 8 at `0xFFF0_8000`:
 
 ## 3. Rendering model
 
-- **One renderer** in the host (`Renderer`: surface, clip, palette, fill, copy,
-  line, text blit) serves both the terminal and the graphics command device.
-  The terminal is a client of it: it keeps the grid and, per line or scroll,
-  emits a handful of renderer calls — it does not call the guest-facing graphics
-  device.
+- **One renderer** in the host, the drawing primitives on `GraphicsDevice`
+  (surface, clip, palette, fill, copy, line, text blit), serves both the terminal
+  and the graphics command device. There is no separate `Renderer` type: with two
+  clients the primitives stayed where the guest-facing commands already were. The
+  terminal is a client of them: it keeps the grid and, per line or scroll, emits a
+  handful of drawing calls — it does not call the guest-facing graphics device.
 - The terminal keeps a 256-line scrollback ring, the 16-entry palette (the
   values currently in `console.c`), and the **10x20 font table**. The font is
   the same JetBrains Mono face, rasterised by `tools/font8x16` at a larger cell
@@ -162,8 +163,8 @@ M10.5).
 2. Graphics command device (immediate registers) reusing the renderer.
 3. `kr32os/kernel/console.c` reduced to the device driver; `font8x16.c` dropped
    from both build scripts and the link.
-4. Embedded OS images regenerated; `os_console_screen` and `run_os_*` stay
-   green; the boot screen was checked visually at 80x30.
+4. Embedded OS images regenerated; the OS boot and UI rows stay green; the boot
+   screen was checked visually at 80x30.
 5. Documentation: `devices.md` gained pages 8 and 9, `display.md` §7 points
    here, and `graphics.md` records the host-execution model.
 
@@ -187,8 +188,9 @@ Implemented in `tests/unit/test_terminal.cpp` and
   characters, colours, hide/show, geometry, no-framebuffer behaviour, and the
   `ID` word.
 - Graphics device tests per primitive: fill, copy, line, text, clip, validation.
-- `os_console_screen`: the committed frame is 800x600, contains both palette
-  colours, and is identical across two runs.
-- `run_os_*`: serial transcripts unchanged; the shell and user programs still
-  run.
-- A screenshot after more than 30 lines of output, to confirm scrolling.
+- `run_os_fixture` and `run_os_embedded` boot the OS with the terminal device
+  and require the guest to halt with exit 0.
+- `ui_headless_os` renders the debugger with an OS image, which exercises the
+  committed-frame path without booting.
+- A screenshot after more than 30 lines of output, to confirm scrolling, is not
+  automated; it is a manual check.

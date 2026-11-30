@@ -1,6 +1,7 @@
 # KR32 Instruction Set v1
 
-> **Status:** v1, frozen 2026-11-15. Encoding decisions D8, D13–D16, D20–D22,
+> **Status:** v1, frozen 2026-11-15; revision 1.0a (2026-11-27) is an errata
+> revision, described in §14. Encoding decisions D8, D13–D16, D20–D22,
 > D51, and D52 are applied; the golden vectors in §12 are verified by an encoder
 > that does not call the implementation, and every item in §13 is closed. What
 > may change from here is defined in §15. Freezing the instruction set does not
@@ -306,7 +307,10 @@ The target is `Rs1` when `L = 0` and the inline/extension payload when `L = 1`.
 Branch targets must be 4-byte aligned; otherwise `#ALIGN`.
 
 `SP` must be 4-byte aligned for `PUSH`, `POP`, `PUSHR`, `POPR`, `PUSHFP`,
-`POPFP`, `CALL`, `RET`, and `ADJSP`; otherwise `#ALIGN`.
+`POPFP`, and `CALL`; a misaligned `SP` there raises `#GP`. `RET` and `ADJSP`
+raise `#ALIGN` when the stack pointer is misaligned. (Errata 2026-11-27: this
+sentence previously said `#ALIGN` for every listed instruction; it was corrected
+to the shipped emulator's vector. See §14.)
 
 `PUSHR`/`POPR` deliberately exclude `R0`: `R0` is the integer ABI return
 register, so a syscall wrapper can preserve `R1..R15` without destroying the
@@ -471,7 +475,7 @@ Format: `Td` in 24..21, `Ta` in 20..17, `Tb` in 16..13, function in 10..0.
 | --- | --- | --- | --- |
 | 0x000 | `MMUL` | `Td, Ta, Tb` | `Td = Ta * Tb` |
 | 0x001 | `MMAC` | `Td, Ta, Tb` | `Td += Ta * Tb` |
-| 0x002 | `MVEC` | `Td, Ta, Tb` | `Td[0] = Ta * Tb[0]`; rows 1..3 cleared |
+| 0x002 | `MVEC` | `Td, Ta, Tb` | column 0 of every row: `Td[r*4] = dot(Ta row r, Tb column 0)`; other elements cleared |
 | 0x003 | `MTRANS` | `Td, Ta` | transpose |
 | 0x004 | `VDOT` | `Fd, Ta, Tb` | dot product of row 0, scalar FPR result |
 | 0x005 | `MPUSH` | `Td` | `TSP -= 64; mem[TSP] = Td` |
@@ -667,6 +671,9 @@ required, because every operation in §6 is correctly rounded. The evidence is i
 | 0.7 | 2026-11-15 | Assembler-syntax pass closed: `.long` added as the 32-bit alias of `.word` in both assembler paths, and the reference's directive table gained it; the COMDAT section row corrected to show that the dotted name is an argument to `.section`. Every other documented syntax rule was checked against the parser and held, including the documented absence of parentheses, `*`, `/`, and character or binary literals in expressions. |
 | 0.8 | 2026-11-15 | Data-directive item closed. The directives are specified as packed with explicit `.align` for stronger alignment, and section alignment is specified: `.rodata`, `.data`, and `.bss` are 8-byte aligned and the linker honours it. Before this, those three declared 4, so the first `double` in a section landed on a 4-byte boundary whenever `.text` ended mid-word; the assembler now declares 8 and a linker test asserts it. |
 | 0.9 | 2026-11-15 | Pseudo-op item closed. The assembler's conveniences are documented in one table, `docs/KR32ProgrammersReference.md` §3.9: the fourteen branch-condition aliases (fifteen names, since `JNZ` and `JNE` both name condition 1), `VLOAD`/`VSTORE` as the vector forms of `MLOAD`/`MSTORE`, and the directive aliases. The item's earlier claim that `NEG` was an alias is corrected: `NEG` is `0x2E` and `NOT` is `0x2D`. §13 now holds no open questions, only the freeze itself. |
+| 1.0 | 2026-11-15 | Frozen. The encoding is v1: §12's golden vectors are verified by an independent encoder covering every opcode and both widths, §13's items are closed, Q9 and Q10 are decided, and §15 defines what may change from here. `kIsaVersion` reports `1`. |
+| 1.0a | 2026-11-27 | Errata in this document only; the machine is unchanged. A misaligned `SP` on `PUSH`, `POP`, `PUSHR`, `POPR`, `PUSHFP`, `POPFP`, and `CALL` raises `#GP` (the document said `#ALIGN` for all of them), and `MVEC` fills column 0 of all four rows (the document said rows 1..3 were cleared). The machine and `tests/unit/test_matrix.cpp` are the evidence; this revision aligns the text with them, and any future change to either behaviour is a v2 change under §15. |
+
 ## 15. Change control
 
 **v1 is frozen.** Encodings and semantics do not change within v1.
@@ -683,4 +690,3 @@ required, because every operation in §6 is correctly rounded. The evidence is i
 - The document's status line carries the frozen identifier, and
   `include/kr32/version.h` reports the same value;
   `tests/unit/test_version.cpp` fails if the two disagree.
-| 1.0 | 2026-11-15 | Frozen. The encoding is v1: §12's golden vectors are verified by an independent encoder covering every opcode and both widths, §13's items are closed, Q9 and Q10 are decided, and §15 defines what may change from here. `kIsaVersion` reports `1`. |

@@ -1,6 +1,7 @@
 # KR32OS Design Notes
 
-Status: draft for the interactive design session.
+Status: architecture record. M0-M4 are implemented; the plan they were built
+from is [kr32os-impl.md](kr32os-impl.md).
 
 ## Implementation status
 
@@ -55,12 +56,13 @@ limit in a comment (for example, `process_name_t[32]`).
 - Language split: minimal assembly boot/trap stubs, C kernel and services.
 - First runnable milestone: console output, keyboard input, and a small kernel shell.
 - Build environment: folder-local scripts plus a CMake orchestrator that invokes
-  the KR32 toolchain; `kr32os` is not added to the root CMake build.
+  the krc toolchain; the root CMake build runs the scripts to generate the
+  embedded images and never compiles these sources with a host compiler.
 - Input: the GUI keyboard feeds a guest console input queue.
 - Initial shell: kernel built-ins first; user mode follows once boot is stable.
 - Build coverage: Windows PowerShell and WSL Bash wrappers around the same
   orchestration.
-- Flat image: `kr32 ld --flat --base 0x00020000` emits the raw kernel image.
+- Flat image: `krld --flat --base=0x00020000` emits the raw kernel image.
 - BIOS: lives in `kr32os/bios/`; assembly reset/privileged stubs with optional
   freestanding C helpers for page tables, BootInfo, and diagnostics.
 - Kernel heap: bump allocator first; introduce a free-list only when allocation
@@ -602,16 +604,18 @@ kr32os/CMakeLists.txt     project(KR32OS NONE), custom commands
 kr32os/bios/entry.S       ROM reset path and privileged stubs
 kr32os/bios/bios.c        optional freestanding BIOS helpers
 kr32os/boot/entry.S       kernel entry
-kr32os/kernel/*.c         compiled with kr32 cc -S
+kr32os/kernel/*.c         compiled by krc through the build script
 ```
 
 The orchestrator:
 
-1. Compiles C sources to KR32 assembly with `kr32 cc -S`.
-2. Assembles each generated `.s` and `entry.S` with `kr32 as --object`.
-3. Links the kernel objects with `kr32 ld --flat --base 0x00020000`.
-4. Builds `bios.bin` from `bios/entry.S` plus any `bios/*.s` at `0xFFFF0000`.
-5. Runs with `kr32 os kernel.bin --bios bios.bin`.
+1. Compiles C sources to KR32 assembly with `krc -S`, or objects with `krc -c`.
+2. Assembles and links them with `krc image`, which uses the same linker as
+   `krld`; the link also writes `kernel.map`, `kernel.meta`, and the `.sym`
+   sidecars.
+3. Builds `bios.bin` from `bios/entry.S` at `0xFFFF0000` and `kernel.bin` at
+   `0x00020000`, plus the `.kr32` containers that carry debug information.
+4. Runs with `kr32 os kernel.bin --bios bios.bin`.
 
 ## Booting from the CLI
 

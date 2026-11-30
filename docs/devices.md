@@ -170,9 +170,10 @@ the host.
 ## Graphics commands (page 9)
 
 `0xFFF0_9000`. Host-executed drawing so programs never rasterise: `SET_CLIP`,
-`SET_COLOR`, `FILL_RECT`, `COPY_RECT`, `DRAW_LINE`, `DRAW_TEXT`, and `FLIP`,
-submitted through immediate registers in v1. The command set, parameters, and
-validation rules are in [terminal.md](terminal.md) §3.1.
+`SET_COLOR`, `FILL_RECT`, `COPY_RECT`, `DRAW_LINE`, `DRAW_TEXT`, `FLIP`,
+`SET_SURFACE`, and `COPY_RECT_STRIDED`, submitted through immediate registers in
+v1. The command set, parameters, and validation rules are in
+[terminal.md](terminal.md) §3.1.
 
 ## IRQ routing
 

@@ -3,7 +3,7 @@
 > **Status:** active. This file is the working checklist, milestone gate, dependency
 > record, and running log for KR32.
 >
-> **Last updated:** 2026-11-20T01:18:14-08:00
+> **Last updated:** 2026-11-27T07:25:41-08:00
 >
 > **Related:** [KR32-plan.md](KR32-plan.md) (architecture and decisions),
 > [docs/isa-v1.md](docs/isa-v1.md) (encoding), [kr16-final-plan.md](kr16-final-plan.md)
@@ -42,8 +42,8 @@ Recorded 2026-11-02 on the primary development host.
 | Ninja (WSL) | 1.13.2 |
 | Git | 2.55.0.windows.3 on Windows, 2.53.0 in WSL |
 | Git identity | `kevinwross <kevinro@live.com>` (global) |
-| Repository | `C:\Users\kevin\source\repos\KR32` |
-| WSL path | `/mnt/c/Users/kevin/source/repos/KR32` |
+| Repository | `C:\Users\kevin\repos\KR32` |
+| WSL path | `/mnt/c/Users/kevin/repos/KR32` |
 | Future target | native Linux ARM64 build; no cross-compilation |
 
 Notes:
@@ -990,10 +990,10 @@ Windows (Developer PowerShell or full paths):
 WSL:
 
 ```bash
-cd /mnt/c/Users/kevin/source/repos/KR32
-cmake --preset linux-gcc
-cmake --build --preset linux-gcc
-ctest --preset linux-gcc
+cd /mnt/c/Users/kevin/repos/KR32
+cmake --preset linux-gcc-debug
+cmake --build --preset linux-gcc-debug
+ctest --preset linux-gcc-debug
 ```
 
 Native Linux ARM64:
@@ -5116,6 +5116,86 @@ Newest entries at the bottom. Use the local time zone.
 - **2026-11-26 16:29 -08:00** — Parallel jobs follow the processor count. `run-gate.ps1` no longer branches on ARM64 or takes 80% of the processors; it uses the count, which prints as `24 logical processors -> 24 jobs` here. The sanitizer cap of four stays because of its 600 s per-test watchdog, and the seven test presets lose their `jobs: 4` since a preset cannot know the count. Verified: the Debug gate builds and its suite is 43 of 43.
 - **2026-11-26 20:47 -08:00** — The WSL rows are raised to eight jobs on trial. `run-gate.sh` clamps x86_64 at eight (the GCC 15 ICE has not recurred since 2026-11-13) and keeps `nproc` on ARM64. Lower it again if the ICE returns.
 - **2026-11-27T04:44:35-08:00** — The repository points at the family build guide. `AGENTS.local.md` now opens with a Family build guide section naming `docs/kr-build-instructions.md` (or the sibling path in a WSL mirror), so a session that starts a build finds the preset names, gate flags, prefixes and the generated test images before configuring. Documentation only: no build.
+
+- **2026-11-27 07:25 -08:00** — Documentation brought up to date with the
+      krc-only tree. The README, the documentation index, the programmer's
+      reference (§1–§4), `host.md`, `debug.md`, `testing.md`, `ui.md`,
+      `terminal.md`, `debug-instruments.md`, `HowToDebugUsingKR32.md`,
+      `arm64-tester.md`, and the KR32OS documents now describe the shipped
+      behaviour: `kr32` loads by container magic, has no assembler, linker, or
+      compiler, and `krc`/`krld` build guest images. Documents whose subject moved
+      to KRCompiler (`libc.md`, `templates.md`, `optimizations.md`, `roadmap.md`,
+      `cpp-plan.md`, `cpp-impl.md`) are now pointers. `AGENTS.local.md` names the
+      real presets (`linux-gcc-debug`, `linux-sanitize`), the Developer PowerShell,
+      and the installed `krc 0.2.0`.
+
+      A read-only audit found the approval-gated documents stale; the operator
+      approved the corrections, and those documents now describe the shipped
+      tree: `docs/abi.md`'s data model, symbol names, vtable/RTTI layout, EH
+      landing-pad arguments, and the dead `abi.h`/`tests/cxx`/`cpp-plan.md`
+      references; `docs/isa-v1.md` revision 1.0a errata for stack-misalignment
+      vectors and `MVEC`; `docs/container.md` flag bit 3; `docs/devices.md`'s two
+      missing graphics commands; `docs/display.md` host type, span base, and
+      links; `docs/graphics.md` user-side syscalls (70, KR32OS kernel vectors),
+      shipped headers, and test claims; and `KR32-plan.md`, now marked
+      historical with the real checkout path and the split toolchain goal.
+
+      Gates: not run. The Windows gate needs PowerShell child processes (the
+      family doctor and `kr32os/build.ps1`) and the session sandbox denies the
+      named pipe they use; escalating that command was declined. WSL is not
+      available to this session (`wsl.exe -l -q` reports `Wsl/E_ACCESSDENIED`).
+      The change is documentation — Markdown plus comments in the guest headers
+      and one UI source; no code moved and no behaviour changed. What did run,
+      on the existing `build/windows-msvc` Debug tree: `kr32_tests.exe` → 107/107
+      cases, 5111/5111 assertions passed; `kr32 os --embedded --max-steps
+      12000000 --serial-input "exit 0\n"` → `HALTED exit=0`; `kr32 gui --headless
+      build/windows-msvc/test-images/hello_c.kr32 --screenshot` → `ui-render
+      width=1440 height=900`. The last full CTest suite recorded here is 43/43
+      (2026-11-26).
+
+- **2026-11-27 08:24 -08:00** — Removed the obsolete C++ benchmark script and
+      the stale references around it. `scripts/bench-cxx.ps1` drove `kr32 build`
+      and `kr32 cxx`, which 0.3.0 removed, so it could not run; the measurements
+      in this log remain the record of what it measured. `AGENTS.md` now names
+      `linux-sanitize` in the sanitizer command instead of the nonexistent
+      `linux-asan`, both files' WSL commands name `linux-gcc-debug` instead of
+      `linux-gcc`, and this file's §1 and WSL quick-start give the current `repos`
+      checkout path instead of `source\repos`. No code path changed; gates not
+      run, for the sandbox reason recorded above.
+
+- **2026-11-28T18:46:50-08:00** — The fault report names the access, the
+      instruction and the caller chain. A fault with no deliverable handler used
+      to print only `HALTED exit=N`. `core::Fault` gained `width`, `write` and
+      `fetch`, recorded at the six virtual access wrappers and the fetch path;
+      `Machine::fault_origin()` preserves the first fault so `handle_fault`'s
+      escalation to `DoubleFault` no longer destroys the address (the
+      `StepResult::fault` reported to `test_privilege` is unchanged). The CLI now
+      prints the report for `Halted` results that carry a fault and for the
+      `Raised` branch, keeping the historical `FAULT <name> vector=… PC=…
+      address=… code=…` header and appending `(reading|writing|fetching N
+      bytes)`, then the labelled PC, registers and `stack:`. `--symbols` reads a
+      `krc --dump-symbols` listing; a container run without it takes the names
+      and frame sizes from `.debug_info`. The unwind is per-function — saved R7 at
+      `[R7+frame]`, return at `[R7+frame+4]` — and when fewer than two frames are
+      found it scans the 256 bytes above the pre-fault SP for candidate return
+      addresses. Observed: the krc crash image labels `boom+0x24` and
+      `main+0x18`; `os-images/kernel.bin` now reports `general-protection
+      vector=5 … address=0x1B4 (writing 4 bytes)` instead of only `HALTED`. There
+      is no transcript on kr32. Verified: `ctest -C Debug` passes, including the
+      new `kr32_trap_address`, `kr32_trap_label` and `kr32_trap_stack` rows, and
+      the two new `test_fault_report` cases (8 matching unit cases green). Committed as part of the documentation sync (`a89cf6c`); the family gate has run since.
+
+- **2026-11-28T18:53:51-08:00** — The frame-less candidate scan now has a
+      fixture that reaches it. `tests/fixtures/trap_frameless.c` is a compiled
+      caller; `trap_frameless.s` is a hand-written `helper` with no prologue, so
+      at the null load FP is zero, the chain yields one frame and the scan
+      recovers the return address into `main`. kr32's `krc -c` refuses assembly
+      input, so `kr32_krc_image` gained `--asm-source <file>` (assembled through
+      the toolchain API and linked with the compiled unit) and CMake gained
+      `kr32_add_mixed_test_image`. New rows `kr32_trap_scan` (asserts
+      `scan from sp=0x…`) and `kr32_trap_scan_candidate` (asserts
+      `main+0x… (candidate)`) pass; the other three trap rows still pass; the
+      full `ctest -C Debug` run is green. Committed as part of the documentation sync (`a89cf6c`); the family gate has run since.
 
 ## 10. Updating this file
 

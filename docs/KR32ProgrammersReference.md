@@ -1,36 +1,34 @@
 # KR32 Programmer's Reference
 
-This document is the single entry point for writing KR32 programs: the tools
-that turn source into an image, the `kr32` executable that runs it, the machine
-a program sees, and a reference for every implemented instruction.
+This document is the single entry point for running KR32 programs: how an image
+is built and loaded, the machine a program sees, and a reference for every
+instruction the emulator implements.
 
-**ISA revision:** 0.2-draft (`kr32 version` reports it). Encodings in this
-document are the ones the emulator decodes and the assembler emits; where the
-draft in [isa-v1.md](isa-v1.md) and the implementation disagree, this document
-describes the implementation and the disagreement is called out.
+**ISA revision:** v1 (`kr32 version` reports `ISA 1`). The encodings in §12 are
+the ones the emulator decodes and [isa-v1.md](isa-v1.md) specifies; the frozen
+document is authoritative where the two differ.
 
-**Tool version:** the `kr32` executable reports
-`kr32 0.3.0 (ISA 0.2-draft, container 1, M7 host services)`.
+**Tool version:** `kr32 0.3.0 (ISA 1, container 1, M7 host services)`.
 
 Related documents, each the owner of its subject:
 
 | Subject | Owner |
 | --- | --- |
-| Instruction encodings and the machine memory map, as designed | [isa-v1.md](isa-v1.md) |
-| Guest calling convention, structures, threads | [abi.md](abi.md) |
+| Instruction encodings, flags, exceptions, and the machine memory map | [isa-v1.md](isa-v1.md) |
+| Guest calling convention, structures, threads | [abi.md](abi.md) (KRCompiler inherits it for KR32) |
 | `.kr32` object and executable format | [container.md](container.md) |
 | Devices, timer, block, console, framebuffer, keyboard, terminal, graphics, IRQs | [devices.md](devices.md) |
 | Host syscalls, file sandbox, shell, DAP | [host.md](host.md) |
 | Debug records and the debugger | [debug.md](debug.md), [ui.md](ui.md) |
-| C and C++ compilers, libc, templates | [libc.md](libc.md), [templates.md](templates.md), [roadmap.md](roadmap.md) |
+| Compiler, assembler syntax, linker, libc, templates | KRCompiler `docs/krc-user-manual.md` |
 | Running and debugging externally built images | [HowToDebugUsingKR32.md](../HowToDebugUsingKR32.md) |
 
 ## Contents
 
 1. [The toolchain](#1-the-toolchain)
 2. [Running a program](#2-running-a-program)
-3. [The assembler](#3-the-assembler)
-4. [Linking, C, and C++](#4-linking-c-and-c)
+3. [Assembly and linking](#3-assembly-and-linking)
+4. [C and C++](#4-c-and-c)
 5. [Architecture](#5-architecture)
 6. [Flags and condition codes](#6-flags-and-condition-codes)
 7. [Exceptions, interrupts, and control registers](#7-exceptions-interrupts-and-control-registers)
@@ -39,37 +37,48 @@ Related documents, each the owner of its subject:
 10. [Host services](#10-host-services)
 11. [Programming patterns](#11-programming-patterns)
 12. [Instruction reference](#12-instruction-reference)
+13. [Implementation notes](#13-implementation-notes)
 
 ---
 
 ## 1. The toolchain
 
 KR32 ships as one executable, `kr32.exe` on Windows and `kr32` on Linux, that
-contains the assembler, linker, C and C++ compilers, disassembler, debugger,
-DAP server, shell, emulator, and the embedded KR32OS images. Nothing else is
-required to build and run a KR32 program; SDL2 is needed only by the windowed
-debugger.
+contains the emulator, the disassembler, the debugger, the DAP server, the
+shell, the host file services, and the embedded KR32OS images. The default
+Windows build links SDL2 into that executable, so `SDL2.dll` is a load-time
+dependency of every command; only the windowed debugger opens a window, and a
+build configured with `KR32_BUILD_UI=OFF` has no SDL2 dependency at all.
+
+It does not compile, assemble, or link. Guest C and C++ is compiled by the
+installed **krc** toolchain (`krc` and `krld`, shipped by KRCompiler as the
+`krc-toolchain` CMake package), and the resulting `.kr32` image is what `kr32`
+loads.
 
 ### 1.1 Building the executable
 
-The presets are the only supported build commands. Windows drops the result at
-`build\windows-msvc\<config>\kr32.exe`; Linux at `build/<preset>/kr32`.
+The presets are the supported build commands. Windows writes the result to
+`build\windows-msvc\Debug\kr32.exe`; Linux to
+`build/linux-gcc-debug/kr32`. The configure needs the krc package prefix,
+because the embedded OS images and the test images are built with it:
 
 ```powershell
 # Windows (CMake and ctest are not on PATH in a plain PowerShell)
 $cmake = "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe"
 $ctest = "C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe"
-& $cmake --preset windows-msvc
+& $cmake --preset windows-msvc -DCMAKE_PREFIX_PATH=<krc install>
 & $cmake --build --preset windows-msvc-debug
 ```
 
 ```sh
 # WSL / Linux
-cmake --preset linux-gcc && cmake --build --preset linux-gcc
+cmake --preset linux-gcc-debug -DCMAKE_PREFIX_PATH=<krc install>
+cmake --build --preset linux-gcc-debug
 ```
 
 `KR32_BUILD_UI=OFF` builds the CLI without SDL2; every command in this document
-except `gui` and `display` still works.
+except `gui` and `display` still works. `linux-sanitize` is the ASan/UBSan
+preset, and it builds with the UI off.
 
 ### 1.2 Command summary
 
@@ -77,46 +86,42 @@ except `gui` and `display` still works.
 | --- | --- |
 | `version` | print the version tuple |
 | `help` | print the command list |
-| `as <file.asm>` | assemble a flat image, or a `.kr32` object with `--object` |
-| `ld <objects...>` | link `.kr32` objects into an executable, or a flat image with `--flat` |
-| `build <file>` | compile/assemble, link, and optionally run in one command |
-| `cc <file.c>` | compile C to assembly (`-S`) or an object |
-| `cxx <file.cpp>` | compile C++ to assembly (`-S`) or an object |
-| `vm <file>` / `run <file>` | assemble-or-load and execute an image |
-| `os [kernel]` | boot KR32OS with the default BIOS |
-| `dis <image>` | disassemble a flat image |
+| `vm <file>` / `run <file>` | load and execute a `.kr32` image or a flat image |
+| `os [kernel]` | boot KR32OS with a BIOS and kernel |
+| `dis <image>` | disassemble a raw image |
 | `size <image.kr32>` | print section sizes, entry, and base |
-| `debug <image.kr32>` | dump debug records |
+| `debug <image.kr32>` | dump the parsed debug records |
 | `gui [file]` | windowed source/disassembly debugger (UI build only) |
-| `display` | framebuffer window (UI build only) |
-| `dap [file]` | Debug Adapter Protocol server |
-| `shell` | interactive shell over the same commands |
+| `display [image]` | framebuffer window and screenshot mode (UI build only) |
+| `dap [file]` | Debug Adapter Protocol server over stdio or TCP |
+| `shell` | interactive shell over `debug`, `dis`, `run`, `size`, and `vm` |
 
-`as`, `dis`, `ld`, `build`, `cc`, `cxx`, `vm`, and `dap` accept `--help` and
-print their own usage line; `size`, `debug`, and `shell` print usage when their
-arguments are wrong. Exit codes are `0` for success, `1` for a tool or guest
-failure, and `2` for a usage error; `vm`, `run`, and `build --run` instead
-return the guest exit code, so a guest that exits with `1` is
-indistinguishable from a failed run by exit code alone.
+`dis`, `vm`, `run`, and `dap` accept `--help` and print their own usage line.
+Exit codes are `0` for success, `1` for a tool or guest failure, and `2` for a
+usage error. `vm` and `run` return the guest exit code, so a guest that exits
+with `1` looks the same as a failed run to the shell.
 
-### 1.3 Command pipeline
+The debugging instruments `--watch`, `--break`, `--break-max`, `--watch-page`,
+`--watch-fp`, `--trace-tail`, `--trace-leave`, `--trace-sp`, and `--trace-fault`
+are documented in [debug-instruments.md](../debug-instruments.md).
+
+### 1.3 How a guest image is built
 
 ```text
-source              tool          output
-.s / .asm           as            flat .bin
-.s / .asm           as --object   .kr32 object
-.c                  cc -S         .s
-.c                  cc            .kr32 object
-.cpp                cxx -S        .s
-.cpp                cxx           .kr32 object
-.kr32 objects        ld            .kr32 executable, or a flat .bin with --flat
-.s / .c / .cpp      build         .kr32 executable, and runs it with --run
+source.c ──krc -c──> source.kro ──krld──> program.kr32
+source.c ──krc -S──> source.c.s ──krld──> program.kr32
+source.s ────────────────────────krld──> program.kr32
 ```
 
-`as` without `--object` writes a headerless image: byte zero is the first byte
-loaded, and every address in the source is absolute. `as --object`, `cc`, and
-`cxx` write relocatable `.kr32` objects; `ld` places sections at `--base` and
-resolves symbols. `vm` accepts either a raw image or a `.kr32` executable.
+`krld` assembles `.s` input itself, links the objects, resolves the entry symbol
+`_start`, and writes the container. The KR32 runtime objects — startup,
+`libkrcrt`, the file-service stubs, and the exception runtime — are supplied by
+the krc package. KRCompiler `docs/krc-user-manual.md` gives the exact command
+line, the input each runtime object provides, and the output naming rules; this
+document does not restate them.
+
+The CMake tests build their images the same way, through the krc package, with
+`tools/krc_image`; no test invokes a compiler command.
 
 ---
 
@@ -127,23 +132,24 @@ resolves symbols. `vm` accepts either a raw image or a `.kr32` executable.
 ```powershell
 $KR32 = "C:\Users\kevin\repos\kr32\build\windows-msvc\Debug\kr32.exe"
 & $KR32 version
-& $KR32 run examples\demo.asm
-& $KR32 build examples\hello.s -o hello.kr32 --run
+& $KR32 vm build\windows-msvc\test-images\hello_c.kr32
+& $KR32 dis build\windows-msvc\test-images\hello_c.kr32
 ```
 
 ```sh
-./build/linux-gcc/kr32 run examples/demo.asm
+./build/linux-gcc-debug/kr32 vm build/linux-gcc-debug/test-images/hello_c.kr32
 ```
 
-Programs are run by extension:
+The file's own header decides how it is loaded, not its name:
 
-- `.asm` and `.s` are assembled in memory (raw path) and then executed. This is
-  the raw assembler, not the object assembler; see §3.6.
-- `.kr32` is read as a container. An executable is loaded into RAM at its linked
-  addresses, `PC` is set to its entry point, and `.bss` is zeroed. A relocatable
-  object is rejected: `input is a relocatable object, not an executable`.
-- Anything else is loaded as a flat image at `--base` (default `0x0001_0000`)
-  and `PC` is set to `--base`. The file must not be named `.kr32`.
+- A file beginning with the container magic `K32\0` is read as a `.kr32`
+  container. An executable is loaded at its linked addresses, `PC` is set to its
+  entry point, and `.bss` is zeroed. A relocatable object is rejected with
+  `input is a relocatable object, not an executable`.
+- Anything else is a flat image: it is copied to `--base` (default
+  `0x0001_0000`) and executed from there. This is not an assembler. A `.asm`,
+  `.s`, or `.c` file passed to `vm` is loaded as bytes, so assemble or compile it
+  first.
 
 ### 2.2 Startup state
 
@@ -154,17 +160,18 @@ images and `.kr32` executables alike:
 | --- | --- |
 | `PC` | `--base` for a flat image, the container entry for a `.kr32` |
 | `SP` | top of RAM, 16-byte aligned, minus the `argc`/`argv` block |
-| `R0` | `argc`, including the implicit `"program"` name |
+| `R0` | `argc`, including the implicit program name |
 | `R1` | `argv`, an array of `argc` pointers followed by a null pointer |
 | `FLAGS` | `K` set, `I` clear — the program starts in kernel mode with interrupts off |
-| `F0..F15`, `T0..T15`, `R2..R15` | zero |
+| `F0..F15`, `T0..T15`, `R2..R15` | zero, except `R11` below |
+| `R11` | the thread control block when the image has a `.tls` section; otherwise 0 |
 | paging | off |
 | `TSP` | zero (the first `MPUSH` faults until `WRSP` installs a stack) |
 
 The pointer array begins at `SP` and the strings follow it at higher addresses,
 all below the original stack top. A program that does not want the arguments can
 ignore `R0`/`R1` and use `SP` normally. `SYSCALL #42` and `#43` return only the
-explicit `--arg` values and exclude `"program"`.
+explicit `--arg` values and exclude the program name.
 
 Because paging is off and `FLAGS.K` is set, a flat image runs as a flat machine
 test, not as a KR32OS user process. It can use `HALT`, `RDCR`, and `WRCR`
@@ -173,32 +180,33 @@ page tables itself (§8.4).
 
 ### 2.3 Output
 
-A run prints guest output as it is produced, then a fixed trailer:
+A run prints guest output as it is produced, then a fixed trailer. For
+`hello_c.kr32` built from `examples/hello.c`:
 
 ```text
 Hello, KR32!
-R0=0 R1=65597 R2=0 R3=0 R4=0 R5=0 R6=0 R7=0
-R8=0 R9=0 R10=0 R11=0 R12=0 R13=0 R14=0 R15=0
-PC=0x00010030 SP=0x0800FFF0 FLAGS=0x00000025 ticks=84
+R0=0 R1=134217728 R2=0 R3=0 R4=0 R5=0 R6=0 R7=0
+R8=0 R9=0 R10=0 R11=0 R12=0 R13=0 R14=155981 R15=0
+PC=0x00026114 SP=0x0800FFF0 FLAGS=0x00000025 ticks=259
 HALTED exit=0
 ```
 
 | Line | Meaning |
 | --- | --- |
 | `HALTED exit=N` | the core halted; `N` is the exit code |
-| `ticks=N` | the tick count also appears on the `PC=` line; `--stats` repeats it as a line after `HALTED` |
+| `ticks=N` | the tick count also appears on the `PC=` line; `--stats` repeats it after `HALTED` |
 | `LIMIT after N steps` | `--max-steps` was reached without a halt; the run returns `1` |
 
 The exit code is the value passed to `SYSCALL #32` if one was made, otherwise
 `R0 & 0xFF` at `HALT`.
 
-Faults are delivered through the vector table, so a fault does not terminate a
-run that has a handler. A program with no vector table (`VTBR` is zero, so the
-table is unmapped) cannot deliver the fault, fails to deliver the double fault,
-and halts the core with `HALTED exit=1`; the trailer's `PC` is the faulting
-instruction. Run such a program with `--trace` to see the last instruction that
-executed. The `FAULT ...` line exists for a machine configured with exception
-delivery disabled, which the CLI does not do.
+A fault is delivered through the guest's vector table, so a program with a
+handler continues. A program with no vector table (`VTBR` is zero, so the table
+is unmapped) cannot deliver the fault, cannot deliver the double fault, and
+halts with `HALTED exit=1`; the trailer's `PC` is the faulting instruction. Run
+it with `--trace` (or `--trace-fault`, `--trace-tail`) to see where it went.
+Guest output goes to stdout; with `--console` the trailer and diagnostics go to
+stderr so stdout stays the guest stream.
 
 ### 2.4 `vm` options
 
@@ -212,11 +220,13 @@ delivery disabled, which the CLI does not do.
 | `--max-steps <n>` | instruction budget, default `1_000_000`; `0` runs until the machine stops |
 | `--trace` | print `0xPC: 0xWORD` before each instruction |
 | `--stats` | print the tick count after `HALTED` |
-| `--fs-root <dir>` | sandbox root for guest file paths |
+| `--fs-root <dir>` | sandbox root for guest file paths, default `.` |
 | `--read-only` | reject guest writes and write-opens |
-| `--quota <bytes>` | cap total bytes written through the host |
+| `--quota <bytes>` | cap total bytes written through the host, default 1 MiB |
 | `--arg <value>` | add one guest argument (repeatable) |
-| `--input <text>` | text `SYSCALL #34` consumes, then `-1` |
+| `--input <text>` | text `SYSCALL #34` consumes, then `-1` unless `--console` |
+| `--inputfile <path>` | read the text from a file, then continue from stdin |
+| `--console` | make stdin the guest console and stdout the guest stream |
 | `--serial-input <text>` | bytes preloaded into the OS serial device |
 
 `--base` does not move the stack; the stack is always at the top of RAM. Keep
@@ -225,331 +235,75 @@ the image well below `RAM base + RAM size`.
 ### 2.5 Booting KR32OS
 
 ```powershell
-& $KR32 os                        # embedded BIOS and kernel
-& $KR32 os --embedded             # same, stated explicitly
-& $KR32 os kr32os\build\windows\kernel.kr32 --bios kr32os\build\windows\bios.kr32
+& $KR32 os                       # embedded BIOS and kernel
+& $KR32 os --embedded            # same, stated explicitly
+& $KR32 os build\windows-msvc\os-images\kernel.kr32 --bios build\windows-msvc\os-images\bios.kr32
 & $KR32 gui --os
 ```
 
 `os` loads the kernel at `0x0002_0000` and the BIOS into ROM at `0xFFFF_0000`,
-resets the core, writes the boot-info block at `0x0003_F000`, and starts the
-BIOS with `R2` holding the block address. Kernel and BIOS must both be raw
-`.bin` or both be `.kr32`. Default images are resolved from `KR32OS_BIN` /
-`KR32OS_BIOS`, then `kr32os/build/<platform>/`, then the embedded pair.
+resets the core, writes the 14-word boot-info block at `0x0003_F000`, puts its
+address in `R2`, and starts the BIOS. Kernel and BIOS must both be `.kr32` or
+both be raw; the pair is judged by the file header, not the extension.
+
+With no explicit kernel the image is resolved from `KR32OS_BIN`, then
+`kr32os/build/<platform>/`, then the executable's own directory, then the
+embedded pair. `KR32OS_BIOS` and the kernel's sibling `bios.kr32`/`bios.bin`
+cover the BIOS. `--embedded` refuses to combine with an explicit image. A raw
+kernel's metadata supplies the initrd offset and size; a container kernel is
+measured from its allocated sections.
+
+The embedded pair is built from `kr32os/` by the configure, with `krc`, into
+`build/<preset>/os-images`; it is a build product, not a checked-in fixture.
 
 ### 2.6 Debugging front ends
 
-`kr32 gui <file.kr32>` opens the windowed debugger; `kr32 gui --headless
---screenshot out.ppm <file.kr32>` renders one frame without a window.
-`kr32 dap --stdio <file.kr32>` or `kr32 dap --port 4711 <file.kr32>` serves the
-Debug Adapter Protocol. Both require a `.kr32` executable: a raw image has no
-section or debug records to load. See [HowToDebugUsingKR32.md](../HowToDebugUsingKR32.md)
-and [ui.md](ui.md).
+`kr32 gui <file.kr32>` opens the windowed debugger, and `kr32 gui <source.c>`
+compiles and links the source with krc first. `kr32 gui --headless --screenshot
+out.ppm <image>` renders one frame without a window; `kr32 gui --os` loads the
+kernel and BIOS debug records together. `kr32 dap --stdio <file.kr32>` or `kr32
+dap --port 4711 <file.kr32>` serves the Debug Adapter Protocol. A raw image has
+no sections or debug records, so these load a `.kr32` executable. See
+[HowToDebugUsingKR32.md](../HowToDebugUsingKR32.md) and [ui.md](ui.md).
 
 ---
 
-## 3. The assembler
+## 3. Assembly and linking
 
-### 3.1 Source format
+Assembly and linking are not part of `kr32`. `krld` assembles `.s` sources and
+links `.kro` objects into the `.kr32` image that `kr32` runs, and `krc` emits
+that assembly. The source format, directives, aliases, relocation rules, and
+linker options are owned by KRCompiler `docs/krc-user-manual.md`; the container
+those tools write is [container.md](container.md).
 
-- One statement per line: `[label:] [mnemonic [operands]]`.
-- Labels end with `:` and may share a line with an instruction. A label
-  character set is letters, digits, `_`, and `.`; it must not start with a digit.
-- Comments start at `;` and run to end of line. `#` is **not** a comment: it
-  prefixes an immediate.
-- Mnemonics and register names are case-insensitive; symbols are
-  case-sensitive.
-- Operands are separated by commas. `[` `]` group a memory operand.
-- Blank lines and label-only lines are allowed.
+Two consequences matter to a reader of this document:
 
-### 3.2 Numbers and expressions
+- The mnemonics and operand forms in §12 are what the disassembler prints and
+  what the assembler accepts; the encodings themselves are
+  [isa-v1.md](isa-v1.md)'s. Where the assembler and the disassembler spell an
+  instruction differently, §12 shows the disassembler's spelling.
+- A flat image is a byte-for-byte copy of a file at `--base`. To run hand-written
+  assembly, assemble it to a container with `krld` and run that; passing the
+  `.s` file to `vm` loads the text as instructions.
 
-- Decimal (`42`), hexadecimal (`0x2A`), and octal: `strtoll` base 0 is used, so
-  a leading zero means octal. `#010` is 8, not 10. Write `#10` or `#0x0A`.
-- An immediate may be written with or without `#`; `MOV R0, 42` and
-  `MOV R0, #42` assemble to the same word. `#` is the convention.
-- An expression is a sum of terms joined by `+` and `-`: numbers, symbols, and
-  parenthesised-looking forms are not supported. There is no `*`, `/`, `<<`,
-  or `(` `)`. `label + 4`, `end - start`, and `-4` work.
-- Symbols are labels, `.equ`/`.set` names, and object-file globals. A reference
-  to an undefined symbol is an error at assembly time (raw) or link time
-  (object), reported as `undefined symbol: <name>`.
+## 4. C and C++
 
-### 3.3 Operand forms
+`krc` compiles C and C++ for KR32, and `krld` links the result against the
+runtime and libc in the krc sysroot: `printf`, `malloc`, the string routines,
+`operator new`/`delete`, exceptions, and threads are KR32 code running on KR32
+instructions. KRCompiler `docs/krc-user-manual.md` owns the language surface,
+the headers, the optimization switch, and the build commands.
 
-| Form | Example | Meaning |
-| --- | --- | --- |
-| register | `R7` | general register `R0..R15` |
-| FP register | `F3` | `F0..F15` |
-| tile register | `T2` | `T0..T15` |
-| control register | `CR10` | `CR0..CR15`, only for `RDCR`/`WRCR` |
-| immediate | `#42`, `#-16`, `#0x10000` | 11-bit inline, or a 32-bit extension word |
-| register indirect | `[R1]` | address in `R1` |
-| base + displacement | `[R1 + 8]`, `[R1 - 4]` | `R1 + disp` |
-| base + index | `[R1 + R2]`, `[R1 + R2 + 8]` | `R1 + R2 + disp` |
-| stack-relative | `[SP]`, `[SP + 12]` | `SP + disp` |
-| absolute | `[0x00010000]`, `[message]` | displacement as the address |
-| PC-relative | `[PC]`, `[PC + 4]`, `[PC + label]` | instruction address + disp |
-| branch target | `label`, `0x00400000`, `R5` | literal target or register target |
+### 4.1 Program arguments
 
-`SP` and `PC` are only usable inside `[]`. `MOV R0, SP` is an error
-(`undefined symbol: SP`); use `LEA R0, [SP]`. Likewise `LEA R0, [PC]` reads the
-address of the `LEA` itself, and `LEA R0, [PC + 4]` the following instruction.
-
-`[label]` is **absolute**, not PC-relative: it becomes `[0x00010000]`-style
-encoding. Write `[PC + label]` when position independence matters.
-
-### 3.4 Encoding size
-
-| Source form | Size |
-| --- | --- |
-| immediate in `-1024..1023` with no symbol | 4 bytes |
-| immediate outside that range, or any expression containing a symbol | 8 bytes (extension word) |
-| literal branch and call target | always 8 bytes |
-| memory displacement in `-1024..1023` with no symbol | 4 bytes |
-| memory displacement outside that range, or containing a symbol | 8 bytes |
-| everything else | 4 bytes |
-
-Size is fixed by the shape of the operand, not measured by distance: every
-literal branch target costs 8 bytes even when the label is the next
-instruction, and every symbolic immediate costs 8 bytes even when the address
-is small. Only a plain number that fits 11 bits gets the short form. There is
-no directive to force either form.
-
-### 3.5 Traps
-
-- `[R1 - R2]` assembles as `[R1 + R2]`: a sign on the index register is ignored.
-  Subtract the index into a scratch register instead.
-- `0x`-prefixed decimal-looking literals are hex; `0x10000` is 65536, while
-  `010000` is octal. Use `0x` consistently.
-- `.align N` aligns to a byte boundary, not a power of two: `.align 16` pads to
-  a 16-byte boundary. `.p2align` is accepted as a synonym and does **not** take
-  an exponent.
-- `.float` and `.double` take decimal values (`1.5`, `0.5`, `1e3`, optional
-  `f`/`l` suffix). A hex literal such as `0x3F800000` is read as the number
-  1065353216 and converted, not as those bits; use `.word 0x3F800000` for a
-  specific encoding.
-- `[R1 + 0]` assembles as base+displacement with a zero displacement (mode 3),
-  not as register indirect (mode 2). The two encode differently (`LOAD R1,
-  [R2 + 0]` is `0x02246800`, `LOAD R1, [R2]` is `0x02644800`) and the
-  disassembler prints both as `[R2]`, so a listing hides the difference. It
-  matters for the strided `MLOAD`/`MSTORE` form (§12.11).
-
-### 3.6 Two assembler paths
-
-The repository contains two assemblers over the same encoding. They do not
-accept the same source.
-
-| Feature | `as` (raw) | `as --object`, `build`, `ld` inputs |
-| --- | --- | --- |
-| `ROL`, `ROR` | yes | no — `unsupported instruction: rol` |
-| Base + index `[Rs + Ri]` | yes | no — the index is taken as a symbol and the link fails with `undefined symbol: Rk` |
-| `RDSP`, `WRSP` | yes | no — `unsupported instruction: rdsp` |
-| `.section`, `.rodata`, `.bss`, `.tls`, `.init_array`, `.fini_array`, `.eh_frame_array`, `.cpp_except`, `.debug_info` | no | yes |
-| `.globl`, `.string` | no | yes |
-| `.p2align`, `.type`, `.size` | yes (`.type`/`.size` are ignored) | no |
-| `.org` | absolute address | section-relative offset |
-| relocations, weak symbols, COMDAT | no | yes |
-| `kr32 run file.asm` | yes | — |
-
-Practically: `kr32 run file.asm` and `kr32 as file.asm` — and any `vm`/`run`
-whose input has a `.s` or `.asm` extension — go through the raw assembler,
-which accepts the whole instruction set. `kr32 build file.s`, `kr32 as file.s
---object`, and `kr32 ld` go through the object assembler, which is the path the
-C and C++ compilers use. A program that needs `ROL`, `ROR`, base+index
-addressing, or `RDSP`/`WRSP` has to be built as a raw image with `as` and run
-with `vm`.
-
-### 3.7 Directives
-
-Raw path:
-
-| Directive | Effect |
-| --- | --- |
-| `.text`, `.data` | accepted, no effect on a flat image |
-| `.global`, `.weak`, `.extern`, `.file`, `.type`, `.size` | accepted, ignored |
-| `.equ NAME, VALUE`, `.set NAME, VALUE` | define an assembly-time constant |
-| `.org ADDRESS` | move forward to an absolute address; spaces are zero-filled |
-| `.align N`, `.balign N`, `.p2align N` | pad forward to an `N`-byte boundary |
-| `.space N`, `.zero N` | emit `N` zero bytes |
-| `.byte v, ...` | one or more 8-bit values |
-| `.word v, ...` | one or more 32-bit values; symbols resolve to absolute addresses |
-| `.long v, ...` | the same as `.word`: C's `long` is 32 bits in this ABI |
-| `.float v, ...` | one binary32 per value |
-| `.double v, ...` | one binary64 per value (two little-endian words) |
-| `.asciz "s", ...` | bytes plus a terminating zero, per string |
-| `.ascii "s", ...` | bytes only |
-
-Object path adds:
-
-| Directive | Effect |
-| --- | --- |
-| `.section NAME` or one of the known section directives | switch the current section |
-| `.section .text.<name>`, `.section .data.<name>`, `.section .bss.<name>` | a COMDAT section for that name; the dotted name is the argument to `.section`, not a directive of its own |
-| `.global` / `.globl` / `.weak` | export a symbol, with the given binding |
-| `.extern NAME` | mark a symbol as imported |
-| `.string "s"` | bytes plus a terminating zero |
-| `.org OFFSET` | move forward within the current section |
-
-String escapes are `\n`, `\r`, `\t`, `\0`, `\\`, `\"`; any other escaped
-character stands for itself.
-
-Data directives are **packed**: `.double` writes eight bytes at the current
-offset and pads nothing, so put `.align 8` before a `double` that follows
-smaller data. The section carries the guarantee instead: an object declares
-`.rodata`, `.data`, and `.bss` as 8-byte aligned and the linker honours it, so a
-`double` at the start of one of them is aligned. `.text` and the other data
-sections declare 4. In a raw image the offset is absolute from the image base,
-which is itself 8-byte aligned.
-
-### 3.8 Example
-
-```asm
-; hello.asm - write "Hello, KR32!\n" through the host putchar service
-        MOV     R1, #message
-loop:
-        LOAD8U  R0, [R1]
-        CMP     R0, #0
-        JZ      done
-        SYSCALL #33
-        ADD     R1, R1, #1
-        JMP     loop
-done:
-        MOV     R0, #0
-        SYSCALL #32
-message:
-        .asciz  "Hello, KR32!\n"
-```
-
-```text
-$ kr32 run hello.asm
-Hello, KR32!
-R0=0 R1=65597 R2=0 R3=0 R4=0 R5=0 R6=0 R7=0
-R8=0 R9=0 R10=0 R11=0 R12=0 R13=0 R14=0 R15=0
-PC=0x00010030 SP=0x0800FFF0 FLAGS=0x00000025 ticks=84
-HALTED exit=0
-```
-
-`FLAGS = 0x25` is `Z | K`: `Z` is left over from the `CMP` that ended the loop,
-and `K` marks kernel mode.
-
----
-
-### 3.9 Aliases
-
-An alias is an assembler convenience that maps to exactly one real encoding.
-Nothing in this section adds an opcode; the ISA document is authoritative for
-every encoding named here.
-
-**Branch condition aliases.** Each is `JCOND` (`0x39`) with the condition in the
-16..13 field.
-
-| Alias | Condition | Meaning |
-| --- | --- | --- |
-| `JZ` | 0 | equal / zero |
-| `JNZ`, `JNE` | 1 | not equal |
-| `JCS` | 2 | carry set |
-| `JNC` | 3 | carry clear |
-| `JMI` | 4 | minus |
-| `JPL` | 5 | plus |
-| `JVS` | 6 | overflow set |
-| `JVC` | 7 | overflow clear |
-| `JHI` | 8 | unsigned higher |
-| `JLS` | 9 | unsigned lower or same |
-| `JGE` | 10 | signed greater or equal |
-| `JLT` | 11 | signed less than |
-| `JGT` | 12 | signed greater than |
-| `JLE` | 13 | signed less or equal |
-
-Conditions 14 and 15 are reserved for `JCOND` itself and have no mnemonic:
-`JCOND` is not accepted as a mnemonic either, so only the aliases above reach the
-instruction.
-
-**Vector aliases.** `VLOAD` and `VSTORE` are `MLOAD` (`0x52`) and `MSTORE`
-(`0x53`) with `L = 1`, which selects the 16-byte vector form; with `L = 0` the
-same opcodes move a 64-byte matrix. The strided form that takes a third operand
-is matrix-only, so `VLOAD`/`VSTORE` reject it.
-
-**Not aliases.** `NOP`, `NOT` (`0x2D`), `NEG` (`0x2E`), `RET`, `HALT`, `BRK`, and
-`FENCE` are instructions in their own right, as are `RDCR`/`WRCR` and
-`RDSP`/`WRSP`. `MOV`, `LOAD`, and `STORE` are instructions, not extensions of
-anything.
-
-**Directive aliases.**
-
-| Alias | Same as | Notes |
-| --- | --- | --- |
-| `.globl` | `.global` | `.weak` is a different binding, not an alias |
-| `.set` | `.equ` | |
-| `.zero` | `.space` | |
-| `.balign` | `.align` | both take a byte count; neither is a power of two |
-| `.string` | `.asciz` | bytes plus a terminator |
-
-Two directives look like aliases but are not. `.ascii` omits the terminator that
-`.asciz` and `.string` add. `.p2align N` is accepted by the raw path only and
-takes a power of two — it aligns to `2^N` — so a source that uses it is raw-only.
-## 4. Linking, C, and C++
-
-### 4.1 Objects and the linker
+`--arg` values reach the program twice: at entry through `R0 = argc` and
+`R1 = argv`, with the program name as `argv[0]`, and through `SYSCALL #42`
+(count) and `#43` (copy one into a buffer), which exclude the program name. See
+[host.md](host.md) for the argument and error details.
 
 ```powershell
-& $KR32 as hello.s --object -o hello.o
-& $KR32 ld hello.o -o hello.kr32 --map hello.map
-& $KR32 size hello.kr32
-& $KR32 vm hello.kr32
+& $KR32 vm build\windows-msvc\test-images\types_c.kr32 --arg one --arg "two words"
 ```
-
-| `ld` option | Meaning |
-| --- | --- |
-| `-o <path>` | output path; default `a.kr32`, or `a.bin` with `--flat` |
-| `--map <path>` | write the section and symbol map |
-| `--sym <path>` | write a symbol record alongside a `--flat` image; requires `--flat` |
-| `--base <addr>` | link base, default `0x0001_0000` |
-| `--stack-top`, `--stack-limit` | values published as `__stack_top` / `__stack_limit` |
-| `--flat` | write a headerless image instead of a `.kr32` |
-| `--strip` | drop local symbols and relocations |
-
-The entry point is the global symbol `_start` if one is defined, otherwise the
-lowest `.text` address. The linker also defines `__heap_start`, `__heap_end`,
-`__stack_top`, `__stack_limit`, `__init_array_start`/`_end`,
-`__fini_array_start`/`_end`, `__eh_frame_array_start`/`_end`, and
-`__kr32_tls_start`/`_end`.
-
-`ld --flat` produces an image whose byte zero corresponds to `--base`, with
-gaps and `.bss` zero-filled; that image is what `vm --base <base>` expects.
-
-### 4.2 C and C++
-
-```powershell
-& $KR32 cc examples\hello.c -S -o hello.s        # assembly
-& $KR32 cc examples\hello.c -o hello.o           # object
-& $KR32 cxx examples\hello.cpp -S -o hello-cxx.s
-& $KR32 build examples\hello.c -o hello.kr32 --run --arg alpha
-& $KR32 build examples\hello.cpp -o hello-cxx.kr32 --run
-```
-
-`build` detects the language from the extension, compiles C or C++, assembles
-the result with the object assembler, links the shared C/C++ libc runtime
-object, writes a `.kr32`, and runs it with `--run`. `-O1` enables the peephole
-passes in [optimizations.md](optimizations.md); it is the default, and `-O0`
-disables them.
-
-Compiled programs link against the freestanding runtime, not a host libc:
-`printf`, `malloc`, `free`, string routines, `operator new`/`delete`,
-exceptions, and threads are KR32 code running on KR32 instructions
-([libc.md](libc.md)).
-
-### 4.3 Program arguments
-
-```powershell
-& $KR32 build examples\mainentry.c --run --arg one --arg "two words"
-```
-
-Entry sees `R0 = argc`, `R1 = argv` including `"program"`. Inside the program,
-`SYSCALL #42` returns the number of `--arg` values and `SYSCALL #43` copies one
-into a buffer ([host.md](host.md)).
-
----
 
 ## 5. Architecture
 
@@ -688,8 +442,8 @@ greater or equal".
 | 14 | — | always (`JCOND` only) | true |
 | 15 | — | never (`JCOND` only) | false |
 
-The assembler has no mnemonic for codes 14 and 15; the disassembler prints them
-as `JMP` and `J??`.
+There is no mnemonic for codes 14 and 15; the disassembler prints them as `JMP`
+and `J??`.
 
 Test the flags after `CMP`, `SUB`, `ADD`, `AND`, `SLT`, or a shift. `CMP` sets
 the same flags as `SUB` and writes no destination.
@@ -979,9 +733,10 @@ keep the shape.
 ## 10. Host services
 
 `SYSCALL #n` enters a host service dispatcher when one is installed: the CLI
-runner installs `vm::Host` for `vm`, `run`, and `build --run`, and the debugger
-session installs its own for `gui` and `dap`. Arguments are in `R0..R3` and the
-result is in `R0`. Errors are small negative values.
+runner installs `vm::Host` for `vm` and `run`, the OS path installs it alongside
+the device bus, and the debugger session installs its own for `gui` and `dap`.
+Arguments are in `R0..R3` and the result is in `R0`. Errors are small negative
+values.
 
 | Vector | Name | Arguments | Result |
 | --- | --- | --- | --- |
@@ -1196,8 +951,9 @@ separate mnemonic, but the disassembler prints the `*X` names.
 The index register is `Ri` in bits 16..13 and the displacement is the payload.
 Every indexed instruction always adds the index, even when the displacement is
 zero. The index is never scaled. `Ri` and `Rs1` may name the same register.
-Flags are unaffected; faults match the non-indexed form. The object assembler
-does not accept this form (§3.6).
+Flags are unaffected; faults match the non-indexed form. The machine decodes this
+form for every indexed opcode; what a source assembler accepts is the
+assembler's business (KRCompiler `docs/krc-user-manual.md`).
 
 ### 12.4 Integer arithmetic
 
@@ -1261,7 +1017,8 @@ The count is `x & 31`. A count of zero leaves the destination unchanged, sets
 | `SHR`, `SAR`, `ROR` | bit `count - 1` of the source |
 | `ROL` | bit `32 - count` of the source |
 
-`ROL`/`ROR` are accepted only by the raw assembler (§3.6).
+`ROL` and `ROR` are implemented by the machine like any other shift; whether the
+krc assembler spells them is in its manual.
 
 ### 12.7 Branches
 
@@ -1485,7 +1242,7 @@ low 11 bits of the payload. Tiles are 4x4 row-major `f32`.
 ### 12.14 Byte and bit escape (`0x62`)
 
 `Rd` is bits 24..21, `Rs1` is bits 20..17, the payload is
-`function << 5 | lsb`, and `width - 1` is in bits 16..13. The assembler takes
+`function << 5 | lsb`, and `width - 1` is in bits 16..13. The krc assembler takes
 the fields as operands.
 
 | Mnemonic | Title | Operands | Effect | Flags |
@@ -1568,7 +1325,7 @@ Reserved ranges, all raising `#UD`: `0x0B..0x0F`, `0x1A..0x1F`, `0x2F`,
 payload needs more than 11 bits; every other instruction leaves it clear. The
 extension word is little-endian and always follows the base word.
 
-The table gives the fields as this assembler emits them. `L` is *decoded* only
+The table gives the fields as the krc assembler emits them. `L` is *decoded* only
 where it distinguishes something a programmer can write: `MOV` and the ALU
 group (register versus immediate), `JMP`/`JCOND`/`CALL` (register versus literal
 target), and the `FLOAD`/`FSTORE`/`MLOAD`/`MSTORE` width selectors. On `LOAD`,
@@ -1578,8 +1335,8 @@ with `L = 0` behaves the same.
 
 ### 12.16 Verified encodings
 
-Every word below is produced by this assembler and accepted by this emulator; a
-listing from `kr32 as ... --listing` shows the same values.
+Every word below is produced by the krc assembler and accepted by this emulator;
+`krld --print-size` and `kr32 dis` show the same values.
 
 | Instruction | Encoding |
 | --- | --- |
@@ -1613,23 +1370,22 @@ listing from `kr32 as ... --listing` shows the same values.
 
 ## 13. Implementation notes
 
-Differences between this reference and [isa-v1.md](isa-v1.md), all verified
-against the built executable:
+Behaviour a reader of [isa-v1.md](isa-v1.md) should know, verified against the
+built executable:
 
-- The assembler has no `LOADX`/`STOREX`/`LOAD8UX`/... mnemonics. Base+index is
-  written `[Rs1 + Ri + disp]` with the normal load/store mnemonic; the
-  disassembler renders the `*X` names.
 - A misaligned or overflowing `SP` on `PUSH`, `POP`, `PUSHR`, `POPR`,
   `PUSHFP`, `POPFP`, or `CALL` raises `#GP`, not `#ALIGN`. `RET`, `ADJSP`, and
   `SETSP` raise `#ALIGN`; `IRET` raises it only for an unaligned restored `PC`.
 - Strided `MLOAD`/`MSTORE` is meaningful only with the bare register form
   (`[Rs], #stride`); with an explicit displacement the stride is also added to
   the effective address (§12.11).
-- The object assembler (used by `kr32 as --object`, `kr32 ld`, and
-  `kr32 build`) rejects `ROL`, `ROR`, `RDSP`, `WRSP`, and base+index operands.
-  Use the raw `as` path for those (§3.6).
 - With paging off, the device window and framebuffer aperture are not decoded;
   an access there raises `#GP` (§8.4).
 - A fault that cannot be delivered halts the core and the CLI reports
   `HALTED exit=1` rather than printing a `FAULT` line; use `--trace` or a
   vector table to see it.
+- An unknown opcode is never a no-op: the machine raises `#UD`, and the
+  disassembler prints the word as `.word 0x…` rather than inventing a mnemonic.
+- The loader takes a `.kr32` executable; a relocatable object is rejected with
+  `input is a relocatable object, not an executable`. The container's own type
+  field decides, not the file's name.

@@ -1,8 +1,9 @@
 # Windowed debugger (M6)
 
 `kr32 gui <image.kr32|source.c|source.cpp>` opens the portable debugger at
-1440x900. A C or C++ source is compiled, assembled, linked, and loaded in memory;
-`.kr32` executables load directly.
+1440x900. A C or C++ source is compiled and linked with the krc package the build
+was configured against, and the resulting `.kr32` is loaded; a `.kr32` executable
+loads directly.
 
 ![KR32 debugger](screenshots/debugger-overview.png)
 
@@ -60,9 +61,10 @@
 
 **Load** opens the platform file picker (the native common dialog on Windows;
 `zenity`/`kdialog` when available on Linux) and loads a `.kr32` image or compiles
-a selected `.c` or `.cpp` source. **Build** reloads/recompiles the currently
-loaded source with the optimizer on, the same as `kr32 build` on that source, so
-the disassembly it produces matches the command line.
+a selected `.c` or `.cpp` source. **Build** recompiles the currently loaded source
+with the krc toolchain and the current settings — the same compile-and-link path
+`krc` and `krld` take — then reloads the image, so the disassembly matches the
+image the command line would produce.
 
 The **SCREEN** tab shows the committed framebuffer frame. It is selected by
 default when an OS image is loaded. Clicking the pane gives the guest keyboard
@@ -76,15 +78,17 @@ the frame geometry and counter, or says "no committed frame" before the guest's
 first flip.
 
 The **SOURCE** panel follows the current PC across debug source files. Stepping
-into libc functions such as `printf` or `malloc` switches the title and text to
-`src/cc/libc.c`, and the **VARIABLES** panel shows the active libc locals.
+into a runtime function such as `printf` or `malloc` switches the title and text
+to the runtime source the debug records name, and the **VARIABLES** panel shows
+the active runtime locals.
 Click the filename in the **SOURCE** title to open a list of every source file
 in the debug symbols. Selecting a file pins it in the source pane, where its
 gutter can set and clear breakpoints; a later step, run, or restart returns the
 pane to the file containing the new PC.
 For OS boots, `gui --os` loads the kernel and BIOS `.kr32` images and merges
-their `.debug_info` sections, so the panel follows BIOS, boot entry, and kernel
-code as the PC moves.
+their `.debug_info` sections; with a raw `.bin` pair it loads the sibling
+`.sym` sidecar instead, checking it against the image's CRC. Either way the
+panel follows BIOS, boot entry, and kernel code as the PC moves.
 
 The right-hand **CORES** panel lists one row per core and is expandable. The
 expanded row shows that core's PC/SP/FLAGS, GPRs, F0-F15, TSP and T0 tile,
@@ -253,7 +257,7 @@ Windows, `XDG_CONFIG_HOME/kr32/settings.ini` when available, or
 ## Headless checks
 
 ```text
-kr32 gui --headless build/hello-c.kr32 --screenshot build/hello-ui.ppm
+kr32 gui --headless build/windows-msvc/test-images/hello_c.kr32 --screenshot build/hello-ui.ppm
 ```
 
 renders the complete 1440x900 debugger surface, writes a PPM screenshot, and
@@ -265,15 +269,10 @@ canvas, and GUI targets and keeps the headless test suite green.
 
 - File dialogs are modal host services. Headless runs and KR32OS guests report
   the dialog as unavailable.
-- **Build** always optimizes, matching the command line's default. There is no
-  control in the window for building a source at `-O0`; use `kr32 build -O0` and
-  **Load** the result to step through unoptimized code.
-- **Build** uses the in-tree C and C++ front ends unless CMake was configured
-  with `-DKR32_TOOLCHAIN=krc`. The krc branch compiles and links through
-  `krc::toolchain` and loads the returned `.kr32` through KR32's loader; the
-  built-in path stays compiled, and the `.lst` the krc branch writes has the
-  assembler listing shape (address, encoded words, statement) rendered from the
-  facade's rows. The krc package carries its target system headers and runtime
-  and exports `KRC_SYSROOT` and `KRC_KR32_RUNTIME_DIR`; configuring with
-  `-DCMAKE_PREFIX_PATH=<krc install>` is the only external input (see the
-  README).
+- **Build** always compiles at the krc default optimization level. There is no
+  control in the window for building at `-O0`; compile with `krc` at `-O0`, link
+  with `krld`, and **Load** the resulting image to step through unoptimized code.
+- **Build** always uses the krc package the build was configured against. The
+  target sysroot and runtime directory are baked into the executable at configure
+  time from `KRC_SYSROOT` and `KRC_KR32_RUNTIME_DIR`; there is no in-tree compiler
+  path.
